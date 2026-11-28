@@ -1,4 +1,4 @@
-﻿using Il2Cpp;
+using Il2Cpp;
 using Il2CppInutan;
 using mod;
 using System.Collections;
@@ -105,19 +105,15 @@ namespace Logic.管理器
         //[UIMainRoot]/UI_Root_PlayerMenu(Clone)/Canvas/Rect/玩家界面/内容/玩家名片/菜单按钮/传送身边/按钮
         public void tp()
         {
-            if (Input.GetKeyDown(KeyCode.P))
-            {
-                var p = GameObject.Find("[UIMainRoot]/UI_Root_PlayerMenu(Clone)/Canvas/Rect/玩家界面/内容/玩家名片/菜单按钮/传送身边/按钮");
-                if (p == null) return;
-                p.GetComponent<UGUI_ButtonEvent>()?.OnPointerClick(null);
-            }
+            var p = GameObject.Find("[UIMainRoot]/UI_Root_PlayerMenu(Clone)/Canvas/Rect/玩家界面/内容/玩家名片/菜单按钮/传送身边/按钮");
+            if (p == null) return;
+            p.GetComponent<UGUI_ButtonEvent>()?.OnPointerClick(null);
         }
         public IEnumerator Sm()
         {
             //foreach (var a in UIChatSystem.Instance._Emotions) {
 
             //    UIChatSystem.Instance.SendMessageData("", a.EmotionConfig.ID,eChatChannelType.Channel);
-            //    if (Input.GetKeyDown(KeyCode.P)) yield break;
                 yield return new WaitForSeconds(1f); 
             //}
         }

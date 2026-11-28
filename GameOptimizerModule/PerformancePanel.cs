@@ -24,13 +24,7 @@ public sealed class PerformancePanel : IDisposable
     {
         if (disposed) return;
         metrics.Add(delta);
-        if (Input.GetKeyDown(KeyCode.F9))
-        {
-            visible = !visible;
-            if (root != null) root.SetActive(visible);
-            nextRefresh = 0;
-        }
-        if (Input.GetKeyDown(KeyCode.F10)) { details = !details; nextRefresh = 0; }
+        if (visible && Input.GetKeyDown(KeyCode.Escape)) Hide();
         if (!visible) return;
         if (root == null) { Build(); nextRefresh = 0; }
         if (now < nextRefresh) return;
@@ -39,6 +33,24 @@ public sealed class PerformancePanel : IDisposable
         scaler!.scaleFactor = Math.Clamp(Screen.height / 900f, .65f, 1f);
         panelRect!.sizeDelta = new Vector2(430, details ? 430 : 300);
         Refresh(status, bundleStatus, enabled, renderStatus);
+    }
+    public void Show()
+    {
+        if (disposed) return;
+        visible = true;
+        if (root != null) root.SetActive(true);
+        nextRefresh = 0;
+    }
+    public void Hide()
+    {
+        visible = false;
+        if (root != null) root.SetActive(false);
+    }
+    public void ToggleDetails()
+    {
+        if (disposed) return;
+        details = !details;
+        Show();
     }
     private Font ResolveFont()
     {
@@ -89,7 +101,7 @@ public sealed class PerformancePanel : IDisposable
     {
         var snapshot = metrics.Snapshot();
         text.Clear();
-        text.Append("Optimizer ").Append(enabled ? "ON" : "OFF").Append(" | F9 hide | F10 details");
+        text.Append("Optimizer ").Append(enabled ? "ON" : "OFF").Append(" | Esc hide");
         text.Append("\nFPS "); Number(snapshot.Fps);
         text.Append(" | avg "); Number(snapshot.AverageFrameMilliseconds);
         text.Append(" ms | P95 "); Number(snapshot.P95FrameMilliseconds); text.Append(" ms");

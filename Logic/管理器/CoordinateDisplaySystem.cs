@@ -1,4 +1,4 @@
-﻿using MelonLoader;
+using MelonLoader;
 using mod;
 using mod.st;
 using UnityEngine;
@@ -50,22 +50,19 @@ public static class CoordinateDisplaySystem
         MelonLogger.Msg("[Coord] 坐标与人数显示系统已初始化（跨场景保留）");
     }
 
+    public static void SetVisible(bool visible)
+    {
+        if (visible && _canvasObj == null) Init();
+        IsVisible = visible;
+        if (_canvasObj != null) _canvasObj.SetActive(visible);
+        MelonLogger.Msg($"[Coord] 显示状态: {(visible ? "开启" : "关闭")}");
+    }
+
     /// <summary>
     /// 每帧更新坐标（在你的主 Mod 的 OnUpdate 里调用）
     /// </summary>
     public static void Tick()
     {
-        if (Input.GetKeyDown(KeyCode.F9))
-        {
-            IsVisible = !IsVisible;
-            if (_canvasObj != null) _canvasObj.SetActive(IsVisible);
-            else
-            {
-                Init();
-            }
-            MelonLogger.Msg($"[Coord] 显示状态: {(IsVisible ? "开启" : "关闭")}");
-        }
-
         if (!IsVisible || _coordText == null) return;
 
         // 1. 获取坐标（加 try-catch 防止切场景瞬间报错）
@@ -107,6 +104,9 @@ public static class CoordinateDisplaySystem
     /// </summary>
     public static void Destroy()
     {
+        IsVisible = false;
         if (_canvasObj != null) Object.Destroy(_canvasObj);
+        _canvasObj = null;
+        _coordText = null;
     }
 }

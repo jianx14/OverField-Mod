@@ -1,4 +1,4 @@
-﻿using Il2Cpp;
+using Il2Cpp;
 using Il2CppInutan;
 using MelonLoader;
 using mod;
@@ -23,8 +23,7 @@ namespace Logic.管理器
             {
                 if (Input.GetKeyDown(KeyCode.P)) 
                 { 
-                    on = false;
-                    FishingSystem.Instance.SendFishingRequest(true);
+                    StopFishing();
                     return; 
                 }
                 if (FishingSystem.Instance.CanPerformAction(FishingState.Idle) && on && timer1 <= 0)
@@ -35,6 +34,15 @@ namespace Logic.管理器
                 if (timer1 > 0) timer1 -= Time.deltaTime;
             }
         }
+        public static void StopFishing()
+        {
+            bool wasRunning = on;
+            on = false;
+            timer1 = 0;
+            if (wasRunning && FishingSystem.Instance != null)
+                FishingSystem.Instance.SendFishingRequest(true);
+        }
+
         public static void startFishing()
         {
             on = true;

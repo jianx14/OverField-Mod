@@ -41,7 +41,6 @@ internal sealed class ChessPresentation : IDisposable
     public void Update()
     {
         if (_game.PanelRequested) { _game.PanelRequested = false; Show(true); }
-        if (Input.GetKeyDown(KeyCode.F9)) Show(!_visible);
         if (_visible && Input.GetKeyDown(KeyCode.Escape)) Show(false);
         if (_visible) { Cursor.visible = true; Cursor.lockState = CursorLockMode.None; }
         if (Time.unscaledTime >= _nextRefresh)
@@ -108,7 +107,7 @@ internal sealed class ChessPresentation : IDisposable
         }
         return selected;
     }
-    private void Show(bool value)
+    public void Show(bool value)
     {
         if (value && _ui == null) Build();
         if (value && !_cursorSaved) { _oldVisible = Cursor.visible; _oldLock = Cursor.lockState; _cursorSaved = true; }
@@ -151,7 +150,7 @@ internal sealed class ChessPresentation : IDisposable
         Button(panel, "离开棋桌", 420, -150, 125, 40, () => Run(_game.Leave));
         Button(panel, "认输", 280, -200, 125, 40, () => Run(_game.Resign));
         Button(panel, "新局（房主）", 420, -200, 125, 40, () => Run(_game.Reset));
-        Button(panel, "关闭 · F9", 350, -257, 260, 40, () => Show(false));
+        Button(panel, "关闭 · Esc", 350, -257, 260, 40, () => Show(false));
         Label(panel, "先点棋子，再点落点 · 绿色为合法落点\n联机前用 net 连接宿主网络，同频道可见棋桌\n隐藏面板后 Alt＋左键点击棋盘加入", -90, -337, 830, 50, 16, new Color(.75f,.78f,.8f));
     }
     private void Refresh()

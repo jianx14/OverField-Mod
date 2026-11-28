@@ -73,8 +73,6 @@ namespace HomeEditorModule.Core
         {
             FreeSetHomeItem.i.canfly = false;
             use = true;
-            if (message.Length == 0 && Input.GetKeyDown(KeyCode.F6))
-                FkCamera.SetEnabled(!FkCamera.Active);
             FkCamera.Tick();
             if(user)HandleRotement();
             else HandleMovement();

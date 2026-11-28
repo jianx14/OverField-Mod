@@ -56,6 +56,8 @@ Thumbs.db
 !.env.example
 deepseek_config.json
 *.local.json
+ofsf-account.json
+**/UserData/BilibiliScreen/session.txt
 *.pfx
 *.p12
 *.pem
@@ -81,3 +83,18 @@ deepseek_config.json
 /private-server/*evidence*.txt
 /private-server/*.index
 /private-server/ClientRedirect.Verify/.tunnel-test/
+
+# Local review snapshots and verification transcripts
+/.pr-review/
+verification-output.txt
+
+# Exported Unity game content and generated scene/evidence
+/tools/SceneExport/UnityProject/Assets/Imported/
+/tools/SceneExport/UnityProject/Assets/Imported.meta
+/tools/SceneExport/UnityProject/Assets/Scenes/
+/tools/SceneExport/UnityProject/Assets/Scenes.meta
+/tools/SceneExport/UnityProject/Evidence/
+/tools/SceneExport/UnityProject/Library/
+/tools/SceneExport/UnityProject/Temp/
+/tools/SceneExport/UnityProject/Logs/
+/tools/SceneExport/UnityProject/UserSettings/

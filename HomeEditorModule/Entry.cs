@@ -5,10 +5,34 @@ using mod;
 using ModLoader;
 using HomeEditorModule.Core;
 using AutoHomeItem = HomeEditorModule.Core.AutoHomeItem;
+using Stute_AutoHomeItem = HomeEditorModule.Core.Stute_AutoHomeItem;
 namespace HomeEditorModule;
 
-public sealed class Entry : ILogic
+public sealed class Entry : ILogic, IServiceProvider
 {
+    public object? GetService(Type serviceType) => serviceType == typeof(IReadOnlyDictionary<string, Action>)
+        ? new Dictionary<string, Action>
+        {
+            ["open"] = EditorRuntime.Enter,
+            ["close"] = EditorRuntime.Recover,
+            ["camera-on"] = () => { RequireEditor(); FkCamera.SetEnabled(true); },
+            ["camera-off"] = () => FkCamera.SetEnabled(false),
+            ["flight-on"] = () => SetFlight(true),
+            ["flight-off"] = () => SetFlight(false)
+        } : null;
+    private static void RequireEditor()
+    {
+        if (!EditorRuntime.Ready) throw new InvalidOperationException("请先开启家园编辑并进入家园");
+        if (AutoHomeItem.Stute == Stute_AutoHomeItem.Fking) return;
+        throw new InvalidOperationException("请先进入 FK 模式");
+    }
+    private static void SetFlight(bool enabled)
+    {
+        if (enabled && (!EditorRuntime.Ready || AutoHomeItem.Stute == Stute_AutoHomeItem.Fking))
+            throw new InvalidOperationException("请先开启家园编辑并退出 FK 模式");
+        FreeSetHomeItem.i.canfly = enabled;
+        if (enabled) EditorBridge.Y = TipMsgCore.i.mainplayer.transform.position.y;
+    }
     private HarmonyLib.Harmony? harmony;
     private readonly List<(MethodBase original, MethodInfo patch, string owner)> legacy = new();
     public string Name => "HomeEditorModule";

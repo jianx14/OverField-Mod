@@ -1,4 +1,4 @@
-﻿using Il2Cpp;
+using Il2Cpp;
 using Il2CppInutan;
 using Il2CppKinematicCharacterController;
 using MelonLoader;
@@ -28,8 +28,7 @@ namespace mod
         public float MaxPitch = 89f;
         public bool InvertY = false;
 
-        // ---------- 输入 ----------
-        public KeyCode ToggleKey = KeyCode.F8;
+        // 启停由统一内容入口调用 StartFlying / StopFlying；输入仅控制已开启的飞行。
         public bool RequireRightMouse = false;   // 是否必须按住右键才能旋转视角
 
         // ---------- 内部状态 ----------
@@ -107,12 +106,6 @@ namespace mod
         // ---------- 每帧更新 ----------
         public void OnUpdate()
         {
-            if (Input.GetKeyDown(ToggleKey))
-            {
-                Toggle();
-                return;
-            }
-
             if (!IsFlying || _playerTransform == null) return;
 
             UpdateRotation();

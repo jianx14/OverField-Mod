@@ -1,4 +1,4 @@
-﻿using Il2Cpp;
+using Il2Cpp;
 using Il2CppInutan;
 using MelonLoader;
 using System.Collections;
@@ -39,6 +39,7 @@ namespace mod.tool
         private Vector3 _originalLocalPos;
         private Quaternion _originalLocalRot;
         private Transform _originalParent;
+        private bool? _originalControllerEnabled;
 
         // ---------- 初始化 ----------
         public void Activate()
@@ -57,6 +58,9 @@ namespace mod.tool
             _originalParent = _cameraTransform.parent;
             _originalLocalPos = _cameraTransform.localPosition;
             _originalLocalRot = _cameraTransform.localRotation;
+            var controller = CameraSystem.Instance?._MainCameraController;
+            _originalControllerEnabled = controller != null ? controller.enabled : null;
+            if (controller != null) controller.enabled = false;
 
             IsActive = true;
             MelonLogger.Msg("自定义相机控制器已激活");
@@ -74,22 +78,29 @@ namespace mod.tool
                 _cameraTransform.localRotation = _originalLocalRot;
             }
 
+            var controller = CameraSystem.Instance?._MainCameraController;
+            if (controller != null && _originalControllerEnabled.HasValue)
+                controller.enabled = _originalControllerEnabled.Value;
+            _originalControllerEnabled = null;
             IsActive = false;
             MelonLogger.Msg("自定义相机控制器已关闭");
         }
 
+        // 统一内容入口使用显式开关，重复点击不会反向切换状态。
+        public void Start()
+        {
+            if (IsActive) return;
+            if (Target == null)
+                Target = CameraSystem.Instance?.FollowTarget;
+            Activate();
+        }
+
+        public void Stop() => Deactivate();
+
         public void Toggle()
         {
-            if (IsActive)
-            {
-                Deactivate();
-                CameraSystem.Instance._MainCameraController.enabled = true;
-            }
-            else
-            {
-                Activate();
-                CameraSystem.Instance._MainCameraController.enabled = false;
-            }
+            if (IsActive) Stop();
+            else Start();
         }
 
         // ---------- 每帧更新（在 Mod 的 OnLateUpdate 中调用） ----------
@@ -160,20 +171,7 @@ namespace mod.tool
         {
             var ctrl = CustomCameraController.Instance;
 
-            // F5: 开关自定义相机
-            if (Input.GetKeyDown(KeyCode.F5))
-            {
-                ctrl.Toggle();
-
-                // 激活时自动绑定玩家作为目标
-                if (ctrl.IsActive && ctrl.Target == null)
-                {
-                    var player = CameraSystem.Instance.FollowTarget;
-                    if (player != null)
-                        ctrl.SetTarget(player);
-                }
-            }
-
+            // 启停由统一内容入口调用 Start / Stop。
             // 滚轮调节距离
             if (ctrl.IsActive)
             {

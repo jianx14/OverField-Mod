@@ -48,6 +48,17 @@ public sealed class Entry : ILogic
     private void OnLocalCommand(string[] parts)
     {
         if (lifetime == null) return;
+        if (parts.Length > 0 && parts[0] == "modules")
+        {
+            ListModules();
+            return;
+        }
+        if (parts.Length > 0 && parts[0] == "module")
+        {
+            if (parts.Length is 2 or 3) InvokeModule(parts[1], parts.Length == 3 ? parts[2] : "open");
+            else Log("ofcatalog module <模块 ID> [动作，默认 open]；ofcatalog modules 查看可用动作");
+            return;
+        }
         if (parts.Length == 0 || (parts.Length == 1 && parts[0] == "refresh"))
         {
             if (loading != null) { Log("正在读取目录。"); return; }
@@ -70,30 +81,49 @@ public sealed class Entry : ILogic
         if (item.Entry != null && RealmCatalog.IsModuleEntry(item.Entry))
         {
             var partsOfEntry = item.Entry.Split('.');
-            try
-            {
-                // Resolve on click: every hot reload may supply a different instance or withdraw an action.
-                var module = LogicLoader.Instance.GetModule(partsOfEntry[1]) as IServiceProvider;
-                if (module?.GetService(typeof(IReadOnlyDictionary<string,Action>)) is IReadOnlyDictionary<string,Action> actions
-                    && actions.TryGetValue(partsOfEntry[2], out var open) && open != null) open();
-                else Log("此模块尚未加载或未注册对应入口。");
-            }
-            catch (Exception ex) { Log("模块入口执行失败：" + ex.Message); }
+            InvokeModule(partsOfEntry[1], partsOfEntry[2]);
             return;
         }
 
-        // Only locally compiled actions can dispatch. The baseline never supplies a command.
-        var action = item.Entry switch
+        var moduleId = item.Entry switch
         {
-            "jianx14.chess" => ("chinese_chess", "xq"),
-            "jianx14.draw" => ("draw_guess", "dg"),
-            _ => default
+            "jianx14.chess" => "chinese_chess",
+            "jianx14.draw" => "draw_guess",
+            _ => null
         };
-        if (action.Item1 == null || !LogicLoader.Instance.HasModule(action.Item1))
-        { Log("请安装并启用对应的本地小游戏模块。"); return; }
-        var host = TipMsgCore.i;
-        if (string.IsNullOrEmpty(host?.mainplayername)) { Log("请先进入角色。"); return; }
-        host.updatecommand(host.mainplayername, action.Item2);
+        if (moduleId != null) InvokeModule(moduleId, "open");
+        else Log("未注册的内容入口。");
+    }
+
+    private static IReadOnlyDictionary<string, Action>? Actions(string moduleId) =>
+        (LogicLoader.Instance.GetModule(moduleId) as IServiceProvider)?.GetService(typeof(IReadOnlyDictionary<string, Action>))
+            as IReadOnlyDictionary<string, Action>;
+
+    private static void InvokeModule(string moduleId, string action)
+    {
+        try
+        {
+            // Resolve each invocation against the current hot-loaded instance; never retain its delegates.
+            var actions = Actions(moduleId);
+            if (actions != null && actions.TryGetValue(action, out var run) && run != null) run();
+            else Log("此模块尚未加载或未注册对应入口，请安装并启用新版模块。");
+        }
+        catch (Exception ex) { Log("模块入口执行失败：" + ex.Message); }
+    }
+
+    private static void ListModules()
+    {
+        Log("ofcatalog module <模块 ID> [动作，默认 open]");
+        foreach (var module in LogicLoader.Instance.GetAllModules().OrderBy(m => m.Id, StringComparer.Ordinal))
+        {
+            try
+            {
+                var actions = Actions(module.Id);
+                Log(module.Id + "  " + (actions == null || actions.Count == 0
+                    ? "后台模块，无交互入口" : string.Join(" | ", actions.Keys.OrderBy(k => k, StringComparer.Ordinal))));
+            }
+            catch (Exception ex) { Log(module.Id + "  入口读取失败：" + ex.Message); }
+        }
     }
 
     private void ListItems()

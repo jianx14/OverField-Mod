@@ -29,7 +29,6 @@ namespace HomeEditorModule.Core
         Vector3 vector3 = Vector3.zero;
         // public float Y = 0;
         public bool canfly = false;
-        float timer = 0;
         public void Start()
         {
             dimian = GameObject.Find("-------------------------------------------场景/---------------------主建筑/主城_喷泉_B");
@@ -47,18 +46,9 @@ namespace HomeEditorModule.Core
         {
             if (name != TipMsgCore.i.mainplayername) msg = "";
             if (plyer == null) plyer = TipMsgCore.i.mainplayer;
-            if (timer > 0) timer -= Time.deltaTime;
             // FK owns character movement; the shared flight path also consumes arrow keys.
             bool fk = AutoHomeItem.Stute == Stute_AutoHomeItem.Fking;
             if (fk) canfly = false;
-            if (!fk && Input.GetKey(KeyCode.Alpha3) && timer <= 0)
-            {
-
-                timer = 0.5f;
-                canfly = !canfly;
-                stc.Log("飞行模式:" + canfly);
-                EditorBridge.Y = plyer.transform.position.y;
-            }
 
             if (canfly)
             {
@@ -78,7 +68,7 @@ namespace HomeEditorModule.Core
         }
         public void Recover()
         {
-            plehighex = Vector3.zero; canfly = false; timer = 0;
+            plehighex = Vector3.zero; canfly = false;
             dimian = null; wg = null; plyer = null; dimian_clone = null;
         }
 

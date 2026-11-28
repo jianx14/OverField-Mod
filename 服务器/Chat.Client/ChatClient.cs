@@ -532,6 +532,9 @@ namespace Chat.Client
 
             switch (command)
             {
+                case "SCREENMSG":
+                    HandleScreenLine(payload);
+                    return;
                 case "BOARDMSG":
                     HandleBoardLine(payload);
                     return;

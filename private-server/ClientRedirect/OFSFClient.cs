@@ -1,0 +1,649 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace OverField.PrivateServer;
+
+/// <summary>A bounded, realm-issued registration image. Refresh after expiry or a failed attempt.</summary>
+public sealed record OFSFRegistrationChallenge(string CaptchaId, byte[] ImagePng, string Prompt, int ExpiresInSeconds);
+
+/// <summary>Safe for display; never contains credentials, remote bodies, or underlying exception messages.</summary>
+public sealed class OFSFRegistrationException : InvalidOperationException
+{
+    public string SafeMessage => Message;
+    public bool RegistrationConfirmed { get; }
+    public bool CaptchaRequired { get; }
+    internal OFSFRegistrationException(string message, bool confirmed = false, bool captchaRequired = false) : base(message)
+    { RegistrationConfirmed = confirmed; CaptchaRequired = captchaRequired; }
+}
+
+/// <summary>Direct OF-SF TLS account transport and native game TCP bridge. No launcher is required.</summary>
+public sealed class OFSFClient : IDisposable
+{
+    private const string Realm = "overfield-local-v1";
+    private const int BodyLimit = 4096;
+    private readonly Uri endpoint;
+    private readonly string accountFile;
+    private readonly Action<string>? diagnostic;
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly SemaphoreSlim loginGate = new(1, 1);
+    private readonly ConcurrentDictionary<TcpClient, byte> sockets = new();
+    private readonly object sync = new();
+    private TcpListener? listener;
+    private bool disposed;
+    private int connections;
+    private string? clientTicket;
+    private string? unusedGrant;
+    private long unusedGrantDeadline;
+    private readonly SemaphoreSlim bridgeLoginGate = new(1, 1);
+
+    // Narrow internal seam: production always creates the verified-TLS ACCOUNT handler below.
+    private readonly Func<HttpMessageHandler>? testHandler;
+    private readonly SemaphoreSlim registrationGate = new(1, 1);
+
+    /// <param name="endpoint">HTTPS origin including the public TLS port; paths are not accepted.</param>
+    /// <param name="accountFile">Account JSON; registration creates it only when absent.</param>
+    public OFSFClient(string endpoint, string accountFile, Action<string>? diagnostic = null)
+        : this(endpoint, accountFile, diagnostic, null) { }
+
+    internal OFSFClient(string endpoint, string accountFile, Action<string>? diagnostic, Func<HttpMessageHandler>? testHandler)
+    {
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
+            string.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length != 0 || uri.Query.Length != 0 ||
+            uri.Fragment.Length != 0 || uri.AbsolutePath != "/")
+            throw new ArgumentException("OF-SF endpoint must be an HTTPS origin.", nameof(endpoint));
+        this.endpoint = uri;
+        this.accountFile = Path.GetFullPath(accountFile);
+        this.diagnostic = diagnostic;
+        this.testHandler = testHandler;
+    }
+
+    /// <summary>Requests a public registration captcha without creating an account.</summary>
+    public Task<OFSFRegistrationChallenge> GetRegistrationChallengeAsync(string username)
+        => GetAccountChallengeAsync(username, true);
+
+    public async Task<OFSFRegistrationChallenge> GetAccountChallengeAsync(string username, bool registering)
+    {
+        ThrowIfDisposed();
+        try
+        {
+            EnsureMissingAccount();
+            ValidateUsername(username);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            using var doc = await PostAsync("/local/v1/accounts/challenge", new { username, purpose = registering ? "register" : "login" }, timeout.Token).ConfigureAwait(false);
+            var root = doc.RootElement;
+            string id = Required(root, "challenge_id"), image = Required(root, "image_png");
+            if (!Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{32}\z") || image.Length > 120000 ||
+                !root.TryGetProperty("expires_in", out var expiry) || !expiry.TryGetInt32(out int seconds) || seconds < 1 || seconds > 120)
+                throw InvalidResponse();
+            byte[] png = Convert.FromBase64String(image);
+            // Bound both encoded size and decoded dimensions before the UI invokes an image decoder.
+            if (png.Length < 33 || png.Length > 90000 ||
+                !png.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ||
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(8, 4)) != 13 ||
+                !png.AsSpan(12, 4).SequenceEqual(Encoding.ASCII.GetBytes("IHDR"))) throw InvalidResponse();
+            uint width = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(16, 4));
+            uint height = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(20, 4));
+            if (width < 1 || width > 1024 || height < 1 || height > 256) throw InvalidResponse();
+            return new(id, png, "Enter the five digits shown in the image.", seconds);
+        }
+        catch (OFSFRegistrationException) { throw; }
+        catch (Exception ex) when (RegistrationFailure(ex))
+        { throw RegistrationError("OF-SF registration challenge could not be obtained. Check the secure connection and try again."); }
+    }
+
+    /// <summary>Registers the supplied credentials, then atomically creates endpoint-bound account JSON.
+    /// On any failure the caller must retain the entered credentials, especially when RegistrationConfirmed is true.</summary>
+    public async Task RegisterAndSaveAsync(string username, string password, string captchaId, string captchaAnswer)
+    {
+        ThrowIfDisposed();
+        await registrationGate.WaitAsync(lifetime.Token).ConfigureAwait(false);
+        bool confirmed = false;
+        string? temporary = null;
+        try
+        {
+            EnsureMissingAccount();
+            ValidateUsername(username);
+            if (password == null || password.EnumerateRunes().Count() < 8 || password.EnumerateRunes().Count() > 128 ||
+                !Regex.IsMatch(captchaId ?? "", @"\A[A-Za-z0-9_-]{32}\z") ||
+                !Regex.IsMatch(captchaAnswer ?? "", @"\A[2-9]{5}\z"))
+                throw RegistrationError("OF-SF registration requires an 8–128 character password and the five captcha digits.");
+            // Fail predictable local storage problems before making a non-idempotent registration request.
+            string directory = Path.GetDirectoryName(accountFile)!;
+            Directory.CreateDirectory(directory);
+            temporary = Path.Combine(directory, ".ofsf-account-" + Guid.NewGuid().ToString("N") + ".tmp");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            await using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, true))
+            {
+                EnsureMissingAccount();
+                using var receipt = await PostAsync("/local/v1/accounts/register", new { username, password, nickname = "", challenge_id = captchaId, answer = captchaAnswer }, timeout.Token).ConfigureAwait(false);
+                _ = Identity(receipt.RootElement);
+                _ = Ticket(receipt.RootElement);
+                confirmed = true;
+                // Never persist server tickets or the captcha; normal login reserves a fresh game ticket.
+                byte[] account = JsonSerializer.SerializeToUtf8Bytes(new { endpoint = endpoint.AbsoluteUri, username, password });
+                await file.WriteAsync(account, timeout.Token).ConfigureAwait(false);
+                await file.FlushAsync(timeout.Token).ConfigureAwait(false);
+                file.Flush(true);
+            }
+            // Same-directory rename is atomic and never replaces an existing file (including a racing creator).
+            File.Move(temporary, accountFile, false);
+            temporary = null;
+        }
+        catch (OFSFRegistrationException) when (!confirmed) { throw; }
+        catch (Exception ex) when (RegistrationFailure(ex))
+        {
+            throw RegistrationError(confirmed
+                ? "OF-SF account registered, but credentials could not be saved. Keep your username and password; do not register again."
+                : "OF-SF registration was not confirmed. Keep your username and password; check account status before trying again.", confirmed);
+        }
+        finally
+        {
+            if (temporary != null) { try { File.Delete(temporary); } catch { } }
+            registrationGate.Release();
+        }
+    }
+
+    /// <summary>Authenticates an existing account and reserves a game ticket before creating missing account JSON.</summary>
+    public async Task<LocalLoginResult> LoginAndSaveAsync(string username, string password, string captchaId = "", string captchaAnswer = "")
+    {
+        ThrowIfDisposed();
+        await registrationGate.WaitAsync(lifetime.Token).ConfigureAwait(false);
+        string? temporary = null;
+        bool authenticated = false;
+        try
+        {
+            EnsureMissingAccount();
+            ValidateUsername(username);
+            if (password == null || password.EnumerateRunes().Count() < 8 || password.EnumerateRunes().Count() > 128)
+                throw RegistrationError("OF-SF login requires an 8–128 character password.");
+            var payload = new Dictionary<string, string> { ["username"] = username, ["password"] = password };
+            if (captchaId != "" || captchaAnswer != "")
+            {
+                if (!Regex.IsMatch(captchaId ?? "", @"\A[A-Za-z0-9_-]{32}\z") || !Regex.IsMatch(captchaAnswer ?? "", @"\A[2-9]{5}\z"))
+                    throw RegistrationError("OF-SF login requires the five captcha digits.");
+                payload["challenge_id"] = captchaId!; payload["answer"] = captchaAnswer!;
+            }
+            string directory = Path.GetDirectoryName(accountFile)!;
+            Directory.CreateDirectory(directory);
+            temporary = Path.Combine(directory, ".ofsf-account-" + Guid.NewGuid().ToString("N") + ".tmp");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            LocalLoginResult result;
+            await using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, true))
+            {
+                EnsureMissingAccount();
+                using var login = await PostAsync("/local/v1/accounts/login", payload, timeout.Token).ConfigureAwait(false);
+                string slot = Identity(login.RootElement), ticket = Ticket(login.RootElement);
+                using var launch = await PostAsync("/local/v1/accounts/launch", new { slot, ticket }, timeout.Token).ConfigureAwait(false);
+                if (Identity(launch.RootElement) != slot) throw InvalidResponse();
+                result = new LocalLoginResult(slot, username, Ticket(launch.RootElement));
+                authenticated = true;
+                await file.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new { endpoint = endpoint.AbsoluteUri, username, password }), timeout.Token).ConfigureAwait(false);
+                await file.FlushAsync(timeout.Token).ConfigureAwait(false);
+                file.Flush(true);
+            }
+            File.Move(temporary, accountFile, false);
+            temporary = null;
+            lock (sync) { ThrowIfDisposed(); clientTicket = result.GatewayToken; unusedGrant = result.GatewayToken; unusedGrantDeadline = Environment.TickCount64 + 45000; }
+            return result;
+        }
+        catch (OFSFRegistrationException) { throw; }
+        catch (Exception ex) when (RegistrationFailure(ex))
+        {
+            throw RegistrationError(authenticated
+                ? "OF-SF login succeeded, but credentials could not be saved. Keep your username and password and retry login after fixing local storage."
+                : "OF-SF login could not be confirmed. Check your credentials and secure connection.");
+        }
+        finally
+        {
+            if (temporary != null) { try { File.Delete(temporary); } catch { } }
+            registrationGate.Release();
+        }
+    }
+
+    private void EnsureMissingAccount()
+    {
+        if (File.Exists(accountFile) || Directory.Exists(accountFile))
+            throw RegistrationError("OF-SF account configuration already exists. Registration will not replace it.");
+    }
+    private void ValidateUsername(string username)
+    {
+        if (username == null || username.Length < 3 || username.Length > 40 ||
+            !Regex.IsMatch(username.Normalize(NormalizationForm.FormKC), @"\A[A-Za-z0-9_.\-\u3400-\u4dbf\u4e00-\u9fff]{3,40}\z"))
+            throw RegistrationError("OF-SF username must contain 3–40 letters, digits, Han characters, dots, underscores or hyphens.");
+    }
+    private static bool RegistrationFailure(Exception ex) => ex is IOException or UnauthorizedAccessException or
+        HttpRequestException or AuthenticationException or OperationCanceledException or InvalidOperationException or
+        FormatException or ArgumentException or System.Security.SecurityException;
+    private OFSFRegistrationException RegistrationError(string message, bool confirmed = false)
+    {
+        try { diagnostic?.Invoke(message); } catch { }
+        return new(message, confirmed);
+    }
+
+    /// <summary>Always authenticates the password again and reserves a fresh native game ticket.</summary>
+    public Task<LocalLoginResult> LoginAsync() => LoginFreshAsync(true);
+
+    private async Task<LocalLoginResult> LoginFreshAsync(bool publish)
+    {
+        ThrowIfDisposed();
+        await loginGate.WaitAsync(lifetime.Token).ConfigureAwait(false);
+        try
+        {
+            if (publish) lock (sync) { clientTicket = null; unusedGrant = null; }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            var ct = timeout.Token;
+            using var file = new FileStream(accountFile, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true);
+            if (file.CanSeek && file.Length > 16384) throw new InvalidOperationException("OF-SF account file is too large.");
+            using var memory = new MemoryStream();
+            await CopyBoundedAsync(file, memory, 16384, ct).ConfigureAwait(false);
+            var accountBytes = memory.ToArray();
+            // Windows PowerShell 5.1 and some editors emit a UTF-8 BOM.
+            if (accountBytes.Length >= 3 && accountBytes[0] == 0xef && accountBytes[1] == 0xbb && accountBytes[2] == 0xbf)
+                accountBytes = accountBytes[3..];
+            using var account = Parse(accountBytes);
+            string username, password;
+            try
+            {
+                username = Required(account.RootElement, "username");
+                password = Required(account.RootElement, "password");
+            }
+            catch (InvalidOperationException)
+            {
+                throw ReportFailure("OF-SF account file requires nonempty username and password.");
+            }
+            if (account.RootElement.TryGetProperty("endpoint", out var binding) &&
+                binding.ValueKind != JsonValueKind.Null && binding.GetString() is { Length: > 0 } address &&
+                (!Uri.TryCreate(address, UriKind.Absolute, out var bound) || bound != endpoint))
+                throw ReportFailure("OF-SF account endpoint does not match OFSFEndpoint in private-server.json.");
+            using var login = await PostAsync("/local/v1/accounts/login", new { username, password }, ct).ConfigureAwait(false);
+            string slot = Identity(login.RootElement);
+            string ticket = Ticket(login.RootElement);
+            using var launch = await PostAsync("/local/v1/accounts/launch", new { slot, ticket }, ct).ConfigureAwait(false);
+            if (Identity(launch.RootElement) != slot) throw InvalidResponse();
+            var result = new LocalLoginResult(slot, username, Ticket(launch.RootElement));
+            if (publish) lock (sync) { ThrowIfDisposed(); clientTicket = result.GatewayToken; unusedGrant = result.GatewayToken; unusedGrantDeadline = Environment.TickCount64 + 45000; }
+            return result;
+        }
+        finally { loginGate.Release(); }
+    }
+
+    /// <summary>Returns the IPv4 loopback port. Repeated calls return the same listener's port.</summary>
+    public int StartGameBridge()
+    {
+        lock (sync)
+        {
+            ThrowIfDisposed();
+            if (listener == null)
+            {
+                listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start(16);
+                _ = AcceptAsync(listener);
+            }
+            return ((IPEndPoint)listener.LocalEndpoint).Port;
+        }
+    }
+
+    private async Task<JsonDocument> PostAsync(string path, object payload, CancellationToken ct)
+    {
+        // HttpClient provides bounded HTTP/1 parsing (including chunked responses). The connection
+        // callback supplies an already authenticated TLS stream with the OF-SF routing prefix.
+        using var handler = testHandler?.Invoke() ?? new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false, UseProxy = false, UseCookies = false,
+            MaxResponseHeadersLength = 8, MaxConnectionsPerServer = 1,
+            ConnectCallback = async (_, token) => await OpenAsync("ACCOUNT", token).ConfigureAwait(false)
+        };
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+        var httpOrigin = new UriBuilder("http", endpoint.IdnHost, endpoint.Port) { Path = path }.Uri;
+        using var request = new HttpRequestMessage(HttpMethod.Post, httpOrigin);
+        request.Version = HttpVersion.Version11;
+        request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
+        request.Headers.Host = endpoint.Authority;
+        request.Headers.ConnectionClose = true;
+        request.Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload));
+        request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        bool registering = path == "/local/v1/accounts/register";
+        bool registrationFlow = registering || path == "/local/v1/accounts/challenge";
+        if (response.StatusCode != HttpStatusCode.OK && !(registering && response.StatusCode == HttpStatusCode.Created))
+        {
+            if (registrationFlow)
+            {
+                // Status-only allowlist: never inspect or forward an error response body.
+                string message = (int)response.StatusCode switch
+                {
+                    400 => "OF-SF registration details or captcha are invalid. Request a new captcha and check your entries.",
+                    403 => "OF-SF public registration is closed or unavailable.",
+                    409 => "OF-SF account name is already taken. Choose another name or use your existing credentials.",
+                    428 => "OF-SF registration requires a new captcha.",
+                    429 => "OF-SF registration is rate limited. Wait before trying again.",
+                    _ => "OF-SF registration service refused the request. Keep your credentials and check account status before retrying."
+                };
+                throw RegistrationError(message);
+            }
+            if (path == "/local/v1/accounts/login")
+            {
+                string safe = (int)response.StatusCode switch
+                {
+                    400 => "OF-SF login details or captcha are invalid. Request a new captcha and check your entries.",
+                    401 => "OF-SF account login refused. Check the account name and password.",
+                    428 => "OF-SF login requires a captcha. Request a login captcha and try again.",
+                    429 => "OF-SF login is rate limited. Wait before trying again.",
+                    _ => "OF-SF account login refused. Check the service and secure connection."
+                };
+                try { diagnostic?.Invoke(safe); } catch { }
+                throw new OFSFRegistrationException(safe, captchaRequired: (int)response.StatusCode == 428);
+            }
+            string stage = path == "/local/v1/accounts/login" ? "account login" : "game ticket reservation";
+            string hint = response.StatusCode == HttpStatusCode.Unauthorized ? " Check the account name and password." :
+                (int)response.StatusCode == 428 ? " A login captcha is required; use the supported account launcher or wait before retrying." : "";
+            throw ReportFailure("OF-SF " + stage + " refused (HTTP " + (int)response.StatusCode + ")." + hint);
+        }
+        int limit = path == "/local/v1/accounts/challenge" ? 131072 : BodyLimit;
+        if (response.Content.Headers.ContentLength > limit) throw InvalidResponse();
+        await using var body = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        await CopyBoundedAsync(body, buffer, limit, timeout.Token).ConfigureAwait(false);
+        return Parse(buffer.ToArray());
+    }
+
+    private async Task<Stream> OpenAsync(string route, CancellationToken ct)
+    {
+        var tcp = new TcpClient { NoDelay = true };
+        lock (sync)
+        {
+            ThrowIfDisposed();
+            sockets.TryAdd(tcp, 0);
+        }
+        SslStream? tls = null;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            await tcp.ConnectAsync(endpoint.IdnHost, endpoint.Port, timeout.Token).ConfigureAwait(false);
+            // No validation callback or custom trust store: system trust AND hostname are mandatory.
+            tls = new SslStream(tcp.GetStream(), false);
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = endpoint.IdnHost,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+            }, timeout.Token).ConfigureAwait(false);
+            await tls.WriteAsync(Encoding.ASCII.GetBytes("OF-SF/1 " + route + "\n"), timeout.Token).ConfigureAwait(false);
+            return new OwnedStream(tls, () => { sockets.TryRemove(tcp, out _); tcp.Dispose(); });
+        }
+        catch
+        {
+            tls?.Dispose();
+            sockets.TryRemove(tcp, out _);
+            tcp.Dispose();
+            throw;
+        }
+    }
+
+    private async Task AcceptAsync(TcpListener server)
+    {
+        try
+        {
+            while (!lifetime.IsCancellationRequested)
+            {
+                var local = await server.AcceptTcpClientAsync(lifetime.Token).ConfigureAwait(false);
+                lock (sync)
+                {
+                    if (disposed || local.Client.RemoteEndPoint is not IPEndPoint peer ||
+                        !IPAddress.IsLoopback(peer.Address) || Volatile.Read(ref connections) >= 16)
+                    { local.Dispose(); continue; }
+                    sockets.TryAdd(local, 0);
+                    Interlocked.Increment(ref connections);
+                }
+                _ = BridgeAsync(local);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException) { }
+    }
+
+    private async Task BridgeAsync(TcpClient local)
+    {
+        try
+        {
+            local.NoDelay = true;
+            using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            using var plain = local.GetStream();
+            (uint packetId, string presented) = await ReadLoginFrameAsync(plain, cancelled.Token).ConfigureAwait(false);
+            string fresh;
+            await bridgeLoginGate.WaitAsync(cancelled.Token).ConfigureAwait(false);
+            try
+            {
+                lock (sync)
+                {
+                    if (clientTicket == null || presented != clientTicket) throw new IOException("OF-SF bridge authentication refused.");
+                    fresh = Environment.TickCount64 < unusedGrantDeadline ? unusedGrant! : null!;
+                    unusedGrant = null; // A grant is never retried after a failed connection.
+                }
+                if (fresh == null) fresh = (await LoginFreshAsync(false).ConfigureAwait(false)).GatewayToken;
+                lock (sync) if (presented != clientTicket) throw new IOException("OF-SF login changed.");
+            }
+            finally { bridgeLoginGate.Release(); }
+            using var remote = await OpenAsync("GAME", cancelled.Token).ConfigureAwait(false);
+            await remote.WriteAsync(LoginFrame(packetId, fresh), cancelled.Token).ConfigureAwait(false);
+            var upstream = PumpAsync(plain, remote, cancelled.Token);
+            var downstream = PumpAsync(remote, plain, cancelled.Token);
+            await Task.WhenAny(upstream, downstream).ConfigureAwait(false);
+            cancelled.Cancel();
+            local.Dispose();
+            remote.Dispose();
+            await Task.WhenAll(upstream, downstream).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or ObjectDisposedException or HttpRequestException or InvalidOperationException or JsonException or UnauthorizedAccessException) { }
+        finally
+        {
+            sockets.TryRemove(local, out _);
+            local.Dispose();
+            Interlocked.Decrement(ref connections);
+        }
+    }
+
+    // Only the bounded, uncompressed VerifyLoginTokenReq is rewritten. All later frames are opaque.
+    private static async Task<(uint, string)> ReadLoginFrameAsync(Stream stream, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(7));
+        var size = new byte[2]; await ReadExactAsync(stream, size, deadline.Token).ConfigureAwait(false);
+        int length = (size[0] << 8) | size[1];
+        if (length < 1 || length > 128) throw new IOException("Invalid native header.");
+        var header = new byte[length]; await ReadExactAsync(stream, header, deadline.Token).ConfigureAwait(false);
+        uint packet = 0, message = 0, flag = 0, bodyLength = 0, packs = 0;
+        var seen = new HashSet<uint>();
+        for (int p = 0; p < header.Length;)
+        {
+            uint tag = Varint(header, ref p), field = tag >> 3;
+            if (field < 1 || field > 6 || (tag & 7) != 0 || !seen.Add(field)) throw new IOException("Invalid native header.");
+            uint value = Varint(header, ref p);
+            switch (field) { case 1: packet = value; break; case 2: message = value; break; case 3: flag = value; break; case 4: bodyLength = value; break; case 5: packs = value; break; }
+        }
+        if (message != 1001 || flag != 0 || packs > 1 || bodyLength > 4096) throw new IOException("Unsupported native login.");
+        var body = new byte[(int)bodyLength]; await ReadExactAsync(stream, body, deadline.Token).ConfigureAwait(false);
+        string? token = null;
+        for (int p = 0; p < body.Length;)
+        {
+            uint tag = Varint(body, ref p), field = tag >> 3;
+            if (field == 0) throw new IOException("Invalid native login.");
+            if ((tag & 7) == 2)
+            {
+                uint count = Varint(body, ref p);
+                if (count > body.Length - p) throw new IOException("Invalid native login.");
+                if (field == 3)
+                {
+                    if (token != null) throw new IOException("Invalid native login.");
+                    token = Encoding.UTF8.GetString(body, p, (int)count);
+                }
+                p += (int)count;
+            }
+            else
+            {
+                if (field == 3) throw new IOException("Invalid native login.");
+                switch (tag & 7)
+                {
+                    case 0: Varint(body, ref p); break;
+                    case 1: p += 8; break;
+                    case 5: p += 4; break;
+                    default: throw new IOException("Invalid native login.");
+                }
+                if (p > body.Length) throw new IOException("Invalid native login.");
+            }
+        }
+        if (token == null) throw new IOException("Native login ticket missing.");
+        return (packet, token);
+    }
+    private static uint Varint(byte[] bytes, ref int p)
+    {
+        uint result = 0;
+        for (int shift = 0; shift <= 28; shift += 7)
+        {
+            if (p >= bytes.Length) throw new IOException("Truncated protobuf.");
+            byte b = bytes[p++];
+            if (shift == 28 && b > 15) throw new IOException("Invalid protobuf.");
+            result |= (uint)(b & 127) << shift;
+            if ((b & 128) == 0) return result;
+        }
+        throw new IOException("Invalid protobuf.");
+    }
+    private static void PutVarint(List<byte> bytes, uint value)
+    {
+        while (value >= 128) { bytes.Add((byte)((value & 127) | 128)); value >>= 7; }
+        bytes.Add((byte)value);
+    }
+    private static byte[] LoginFrame(uint packet, string ticket)
+    {
+        byte[] token = Encoding.UTF8.GetBytes(ticket);
+        var body = new List<byte> { 26 }; PutVarint(body, (uint)token.Length); body.AddRange(token);
+        var head = new List<byte> { 8 }; PutVarint(head, packet);
+        head.Add(16); PutVarint(head, 1001); head.Add(32); PutVarint(head, (uint)body.Count);
+        var frame = new List<byte> { (byte)(head.Count >> 8), (byte)head.Count }; frame.AddRange(head); frame.AddRange(body);
+        return frame.ToArray();
+    }
+    private static async Task ReadExactAsync(Stream stream, byte[] bytes, CancellationToken ct)
+    {
+        int p = 0;
+        while (p < bytes.Length)
+        {
+            int count = await stream.ReadAsync(bytes.AsMemory(p), ct).ConfigureAwait(false);
+            if (count == 0) throw new IOException("Truncated native login.");
+            p += count;
+        }
+    }
+
+    private static async Task PumpAsync(Stream source, Stream target, CancellationToken ct)
+    {
+        var buffer = new byte[65536];
+        while (true)
+        {
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            idle.CancelAfter(TimeSpan.FromSeconds(150));
+            int count = await source.ReadAsync(buffer.AsMemory(), idle.Token).ConfigureAwait(false);
+            if (count == 0) return;
+            await target.WriteAsync(buffer.AsMemory(0, count), idle.Token).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task CopyBoundedAsync(Stream input, Stream output, int limit, CancellationToken ct)
+    {
+        var buffer = new byte[1024];
+        int total = 0, count;
+        while ((count = await input.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, limit - total + 1)), ct).ConfigureAwait(false)) != 0)
+        {
+            total += count;
+            if (total > limit) throw InvalidResponse();
+            await output.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
+        }
+    }
+
+    private static JsonDocument Parse(byte[] data)
+    {
+        try { return JsonDocument.Parse(data, new JsonDocumentOptions { MaxDepth = 16 }); }
+        catch (JsonException) { throw InvalidResponse(); }
+    }
+    private static string Required(JsonElement root, string key)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(key, out var value) ||
+            value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString())) throw InvalidResponse();
+        return value.GetString()!;
+    }
+    private static string Identity(JsonElement root)
+    {
+        if (Required(root, "realm") != Realm) throw InvalidResponse();
+        string slot = Required(root, "slot");
+        if (!Regex.IsMatch(slot, @"\Aofp_[0-9a-f]{32}\z", RegexOptions.CultureInvariant)) throw InvalidResponse();
+        return slot;
+    }
+    private static string Ticket(JsonElement root)
+    {
+        string ticket = Required(root, "ticket");
+        if (!Regex.IsMatch(ticket, @"\Aoft_[A-Za-z0-9_-]{43}\z", RegexOptions.CultureInvariant)) throw InvalidResponse();
+        return ticket;
+    }
+    // Only call with locally constructed messages. Never include server bodies or exception messages.
+    private InvalidOperationException ReportFailure(string safeMessage)
+    {
+        try { diagnostic?.Invoke(safeMessage); } catch { /* Diagnostics must not affect login. */ }
+        return new InvalidOperationException(safeMessage);
+    }
+    private static InvalidOperationException InvalidResponse() => new("OF-SF response or account JSON is invalid.");
+    private void ThrowIfDisposed() { if (disposed) throw new ObjectDisposedException(nameof(OFSFClient)); }
+
+    public void Dispose()
+    {
+        lock (sync)
+        {
+            if (disposed) return;
+            disposed = true;
+            clientTicket = null;
+            unusedGrant = null;
+            lifetime.Cancel();
+            listener?.Stop();
+            foreach (var tcp in sockets.Keys) tcp.Dispose();
+            sockets.Clear();
+        }
+    }
+
+    // Ensures a completed HTTP request also releases its tracked TCP connection.
+    private sealed class OwnedStream : Stream
+    {
+        private readonly Stream stream;
+        private Action? close;
+        internal OwnedStream(Stream stream, Action close) { this.stream = stream; this.close = close; }
+        public override bool CanRead => stream.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => stream.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => stream.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => stream.Read(buffer, offset, count);
+        public override void Write(byte[] buffer, int offset, int count) => stream.Write(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => stream.ReadAsync(buffer, ct);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => stream.WriteAsync(buffer, ct);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try { stream.Dispose(); }
+                finally { Interlocked.Exchange(ref close, null)?.Invoke(); }
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

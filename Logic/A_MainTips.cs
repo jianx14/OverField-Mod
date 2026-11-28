@@ -31,17 +31,10 @@ namespace Logic
             // 驱动单例的更新
             ImageViewerManager.Tick();
             WorldImageViewer.Tick();
-            ColockFiander.Instance.tp();
             AotuFishing.update();
             CameraOrbitSystem.Tick();
             CameraOrbitSystem.LateTick();
             if (PortalSystem.IsActive) PortalSystem.Tick();
-            //// 按 F11 开启/关闭传送门系统
-            //if (Input.GetKeyDown(KeyCode.F11))
-            //{
-            //    if (!PortalSystem.IsActive) PortalSystem.Init();
-            //    else PortalSystem.Stop();
-            //}
             // 驱动碰撞箱更新
             ColliderDebugger.Tick();
             bool a = Input.GetKey(KeyCode.LeftAlt);

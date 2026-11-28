@@ -147,10 +147,6 @@ namespace DrawGuessModule
         public static void Tick()
         {
             if (_command == null) return;
-            if (Input.GetKeyDown(KeyCode.F8))
-            {
-                if (_visible) Hide(); else Show();
-            }
             TickSceneBoard();
             if (!_visible) return;
             if (Input.GetKeyDown(KeyCode.Escape))
@@ -595,7 +591,7 @@ namespace DrawGuessModule
             GuessOnly.Add(Button(panel, "开始游戏", new Vector2(5, 225), new Vector2(150, 40), () => Dispatch("dg start")).gameObject);
             GuessOnly.Add(Button(panel, "下一轮", new Vector2(170, 225), new Vector2(150, 40), () => Dispatch("dg next")).gameObject);
             Button(panel, "放置画架", new Vector2(335, 225), new Vector2(150, 40), () => Dispatch("dg board"));
-            Button(panel, "隐藏 (F8)", new Vector2(500, 225), new Vector2(140, 40), () => { Hide(); Dispatch("dg hide"); });
+            Button(panel, "隐藏 (Esc)", new Vector2(500, 225), new Vector2(140, 40), () => { Hide(); Dispatch("dg hide"); });
             _detailText = Label(panel, "Detail", "", new Vector2(-440, 112), new Vector2(270, 150), 18);
             _detailText.alignment = TextAnchor.UpperLeft;
             _drawerText = Label(panel, "Drawer", "", new Vector2(-440, 8), new Vector2(270, 44), 19);
@@ -632,7 +628,7 @@ namespace DrawGuessModule
             GuessOnly.Add(_guess.gameObject);
             _answerButton = Button(panel, "提交答案", new Vector2(440, -169), new Vector2(270, 44), Guess);
             GuessOnly.Add(_answerButton.gameObject);
-            _helpText = Label(panel, "Help", "轮到你时使用左侧工具绘画。\n其他玩家在右侧提交答案。\n\nF8：显示 / 隐藏\nEsc：隐藏面板\nAlt＋点击画架：打开\n放置画架：移到玩家前方\n隐藏后场景画板持续同步。", new Vector2(440, -279), new Vector2(270, 158), 17);
+            _helpText = Label(panel, "Help", "轮到你时使用左侧工具绘画。\n其他玩家在右侧提交答案。\n\nEsc：隐藏面板\nAlt＋点击画架：打开\n放置画架：移到玩家前方\n隐藏后场景画板持续同步。", new Vector2(440, -279), new Vector2(270, 158), 17);
             _root.SetActive(false);
             RefreshLabels();
         }

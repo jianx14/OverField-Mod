@@ -105,6 +105,24 @@ namespace Chat.Protocol
             get { return Kind == JsonKind.Undefined; }
         }
 
+        /// <summary>对象字段名；非对象返回空集合。</summary>
+        public IEnumerable<string> PropertyNames => _fields == null ? (IEnumerable<string>)NoStrings : _fields.Keys;
+
+        /// <summary>构造有限浮点数（用于屏幕世界坐标）。</summary>
+        public static JsonValue Of(double value)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(nameof(value));
+            return new JsonValue(JsonKind.Number, value.ToString("R", CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>读取有限数值；类型错误或非有限值返回 null。</summary>
+        public double? AsDouble()
+        {
+            if (Kind != JsonKind.Number || !double.TryParse(_text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                || double.IsNaN(value) || double.IsInfinity(value)) return null;
+            return value;
+        }
+
         // ------------------------------------------------------------ 构造
 
         /// <summary>构造字符串值（<paramref name="value"/> 为 null 时得到 <see cref="Null"/>）。</summary>

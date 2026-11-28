@@ -16,8 +16,19 @@ if (Test-Path -LiteralPath $stagedInstall) { & $stagedInstall }
 # Sync this machine's installed resource version before the server loads its data.
 $versionSync = Join-Path $PSScriptRoot 'Sync-ClientVersion.ps1'
 if (Test-Path -LiteralPath $versionSync) { & $versionSync }
+# Opt-in local mail administration: token is created by Manage-Server -Action InitMail.
+$mailTokenPath = Join-Path $PSScriptRoot 'runtime-tools/mail-admin.token.txt'
+$previousMailToken = $env:LOLO_MAIL_ADMIN_TOKEN
+if (Test-Path -LiteralPath $mailTokenPath) {
+    $mailToken = (Get-Content -LiteralPath $mailTokenPath -Raw -Encoding ASCII).Trim()
+    if ($mailToken.Length -lt 32) { throw 'Invalid local mail administrator token.' }
+    $env:LOLO_MAIL_ADMIN_TOKEN = $mailToken
+}
 Push-Location $serverDirectory
 try {
     & $exe -c './config.json'
     if ($LASTEXITCODE -ne 0) { throw "Lolo exited with code $LASTEXITCODE" }
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    $env:LOLO_MAIL_ADMIN_TOKEN = $previousMailToken
+}

@@ -3,7 +3,7 @@ using System.Text.Json;
 using HarmonyLib;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(OverField.PrivateServer.PrivateServerMod), "OverField Local Server Redirect", "0.4.1", "Local")]
+[assembly: MelonInfo(typeof(OverField.PrivateServer.PrivateServerMod), "OverField Local Server Redirect", "0.7.0", "Local")]
 [assembly: MelonPlatformDomain(MelonPlatformDomainAttribute.CompatibleDomains.IL2CPP)]
 
 namespace OverField.PrivateServer;
@@ -15,9 +15,18 @@ public sealed class PrivateServerMod : MelonMod
     private static ushort _gatewayPort;
     private static ushort _logPort;
     private TunnelClient? _tunnel;
+    private bool _externalLauncher;
+    private OFSFClient? _ofsf;
+    private OFSFDispatch? _dispatch;
+    private OFSFAccountSetup? _accountSetup;
+    private OFSFRegistrationUI? _registrationUi;
+    private string _ofsfEndpoint = "";
+    private bool _accountSaveRecovery;
     private sealed class Settings
     {
         public bool Enabled { get; set; }
+        public string LoginBackend { get; set; } = "Lolo";
+        public string OFSFEndpoint { get; set; } = "https://home-www.u3980474.nyat.app:18443";
         public string BaseUrl { get; set; } = "http://127.0.0.1:18080";
         public string GatewayHost { get; set; } = "127.0.0.1";
         public ushort GatewayPort { get; set; } = 11000;
@@ -34,7 +43,10 @@ public sealed class PrivateServerMod : MelonMod
 
     public override void OnInitializeMelon()
     {
-        var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "UserData", "private-server.json");
+        // Native hosts may leave BaseDirectory empty; the config then lives under the
+        // working directory. Resolve that same location before passing it to dispatch.
+        var gameRoot = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "."));
+        var path = Path.Combine(gameRoot, "UserData", "private-server.json");
         try
         {
             if (!File.Exists(path))
@@ -46,6 +58,35 @@ public sealed class PrivateServerMod : MelonMod
             }
             var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(path))
                 ?? throw new InvalidDataException("Config is null");
+            // OF_SF binds its own authenticated game process to a local verification gateway.
+            // Return before *all* patches: even disabled Lolo configs used to suppress guides.
+            if (LoginBackendPolicy.UseExternalLauncher(settings.LoginBackend))
+            {
+                _externalLauncher = true;
+                MelonLogger.Msg("[PrivateServer] OF_SF launcher owns login/dispatch/game gateway. Lolo patches are inactive; launch this client through OF_SF Launcher.");
+                return;
+            }
+            var direct = LoginBackendPolicy.IsDirect(settings.LoginBackend);
+            if (direct)
+            {
+                if (!settings.Enabled) { MelonLogger.Msg("[PrivateServer] OFSFDirect disabled."); return; }
+                settings.TunnelEnabled = settings.DisableGuides = settings.SandboxGacha = settings.HideErrorOverlay = false;
+                settings.AutoLogin = true;
+                // Match the installed HostPlayMode cache; do not depend on the Lolo service.
+                _ofsf = new OFSFClient(settings.OFSFEndpoint,
+                    Path.Combine(Path.GetDirectoryName(path)!, "ofsf-account.json"),
+                    detail => MelonLogger.Warning("[PrivateServer] " + detail));
+                _ofsfEndpoint = settings.OFSFEndpoint;
+                _accountSetup = new OFSFAccountSetup(Path.Combine(Path.GetDirectoryName(path)!, "ofsf-account.json"), () => _ofsf!.LoginAsync());
+                var port = _ofsf.StartGameBridge();
+                _dispatch = new OFSFDispatch(gameRoot, port);
+                _dispatch.Start();
+                settings.BaseUrl = _dispatch.BaseUrl;
+                settings.GatewayHost = "127.0.0.1";
+                settings.GatewayPort = checked((ushort)port);
+                settings.LogPort = 9; // No remote telemetry transport in direct mode.
+                MelonLogger.Msg("[PrivateServer] OFSFDirect active: independent account login and verified TLS gateway.");
+            }
             if (settings.DisableGuides)
             {
                 var guideHarmony = new HarmonyLib.Harmony("OverField.PrivateServer.DisableGuides");
@@ -105,7 +146,8 @@ public sealed class PrivateServerMod : MelonMod
                 HarmonyInstance.Patch(method, prefix: new HarmonyMethod(typeof(PrivateServerMod).GetMethod(handler, BindingFlags.Static | BindingFlags.NonPublic)!));
                 tcpHooks++;
             }
-            if (settings.AutoLogin)
+            if (direct) AutoLogin.Install(HarmonyInstance, () => _accountSetup!.LoginAsync());
+            else if (settings.AutoLogin)
                 AutoLogin.Install(HarmonyInstance, settings.BaseUrl,
                     Path.Combine(Path.GetDirectoryName(path)!, "private-server-account.json"));
             if (settings.SkipHotUpdate) SkipHotUpdate.Install(HarmonyInstance);
@@ -138,19 +180,67 @@ public sealed class PrivateServerMod : MelonMod
             HarmonyInstance.UnpatchSelf();
             _tunnel?.Dispose();
             _tunnel = null;
+            _dispatch?.Dispose(); _dispatch = null;
+            _registrationUi?.Dispose(); _registrationUi = null;
+            _accountSetup?.Dispose(); _accountSetup = null;
+            _ofsf?.Dispose(); _ofsf = null;
             _target = null;
             _gatewayHost = null;
             MelonLogger.Error("[PrivateServer] Redirect disabled: " + e.Message);
         }
     }
 
-    public override void OnUpdate() => AutoLogin.Tick();
+    public override void OnUpdate()
+    {
+        if (_externalLauncher) return;
+        if (_accountSetup?.IsRequested == true && _registrationUi == null)
+        {
+            if (!_accountSetup.Complete() && _accountSaveRecovery)
+            {
+                _accountSetup.Cancel();
+                MelonLogger.Warning("[PrivateServer] Account was accepted but could not be saved. Save ofsf-account.json manually before retrying; registration is disabled for this session.");
+            }
+            else if (_accountSetup.IsRequested)
+                _registrationUi = new OFSFRegistrationUI(_ofsfEndpoint,
+                    async (username, registering) =>
+                    {
+                        var challenge = await _ofsf!.GetAccountChallengeAsync(username, registering).ConfigureAwait(false);
+                        return (challenge.CaptchaId, challenge.ImagePng);
+                    },
+                    (username, password, id, answer) => _ofsf!.RegisterAndSaveAsync(username, password, id, answer),
+                    async (username, password, id, answer) =>
+                    {
+                        var result = await _ofsf!.LoginAndSaveAsync(username, password, id, answer).ConfigureAwait(false);
+                        _accountSetup?.UseFirstLogin(result);
+                    });
+        }
+        _registrationUi?.Tick();
+        if (_registrationUi?.RegistrationConfirmed == true) _accountSaveRecovery = true;
+        if (_registrationUi?.Completed == true)
+        {
+            _accountSetup?.Complete();
+            _registrationUi.Dispose(); _registrationUi = null;
+        }
+        else if (_registrationUi?.Cancelled == true)
+        {
+            _accountSetup?.Cancel();
+            _registrationUi.Dispose(); _registrationUi = null;
+        }
+        AutoLogin.Tick();
+    }
+
+    public override void OnGUI() { if (!_externalLauncher) _registrationUi?.OnGUI(); }
 
     public override void OnDeinitializeMelon()
     {
+        if (_externalLauncher) return;
         AutoLogin.Stop();
         _tunnel?.Dispose();
         _tunnel = null;
+        _dispatch?.Dispose(); _dispatch = null;
+        _registrationUi?.Dispose(); _registrationUi = null;
+        _accountSetup?.Dispose(); _accountSetup = null;
+        _ofsf?.Dispose(); _ofsf = null;
     }
 
     private static void RewriteGateway(ref string __0, ref ushort __1)

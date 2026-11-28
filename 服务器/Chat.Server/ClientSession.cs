@@ -56,6 +56,26 @@ internal sealed class ClientSession : IDisposable
         return true;
     }
 
+    private long _screenBudgetTick = Environment.TickCount64;
+    private int _screenBudgetMessages;
+    private int _screenBudgetBytes;
+
+    // Called under ScreenRelay's gate, independent of gameplay traffic.
+    public bool TryScreenBudget(int bytes)
+    {
+        long now = Environment.TickCount64;
+        if (now - _screenBudgetTick >= 1000)
+        {
+            _screenBudgetTick = now;
+            _screenBudgetMessages = 0;
+            _screenBudgetBytes = 0;
+        }
+        if (_screenBudgetMessages >= 16 || bytes > 16384 - _screenBudgetBytes) return false;
+        _screenBudgetMessages++;
+        _screenBudgetBytes += bytes;
+        return true;
+    }
+
     public TcpClient Tcp { get; }
 
     public string Remote { get; }

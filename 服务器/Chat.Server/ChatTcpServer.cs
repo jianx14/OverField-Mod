@@ -15,6 +15,7 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
 {
     private readonly ConcurrentDictionary<long, ClientSession> _sessions = new();
     private readonly GameRelay _games = new(options);
+    private readonly ScreenRelay _screens = new(options, hub);
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -23,7 +24,7 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
         listener.Start();
 
         Log.Info($"聊天服务器已启动，监听 {address}:{options.Port}");
-        Log.Info($"构建 {typeof(ChatTcpServer).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}｜支持 BOARD -> BOARDMSG（正文 24000 UTF-8 字节）");
+        Log.Info($"构建 {typeof(ChatTcpServer).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}｜支持 SCREEN -> SCREENMSG；BOARD -> BOARDMSG（正文 24000 UTF-8 字节）");
         Log.Info($"默认频道 #{options.DefaultChannel}｜心跳 {options.HeartbeatSeconds}s｜死连接超时 {options.TimeoutSeconds}s");
         Log.Info($"单次传输上限（一行）{options.MaxLineBytes} 字节｜消息正文上限 {options.MaxTextChars} 字符");
 
@@ -191,6 +192,9 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
     {
         switch (command)
         {
+            case "SCREEN":
+                return _screens.Handle(session, payload);
+
             case "BOARD":
                 return HandleBoard(session, payload);
 
@@ -380,6 +384,7 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
         // Relay cleanup runs before channel removal, with no chat/hub lock held.
         _games.LeaveChannel(session, room.Name);
         room.Remove(session);
+        _screens.Leave(session, room);
         session.Channels.TryRemove(channel, out _);
 
         session.ReplyOk(payload,
@@ -625,6 +630,7 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
             }
 
             room.Remove(session);
+            _screens.Leave(session, room);
             room.Broadcast(
                 Wire.Serialize(Wire.CmdEvent, JsonValue.Object(
                     ("type", "leave"),

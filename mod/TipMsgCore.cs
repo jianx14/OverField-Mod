@@ -60,30 +60,38 @@ namespace mod
         public static event Action<string,string> Tip_actions;
         public void Init()
         {
+            var system = PlayerSystem.Instance;
+            var entities = system?.PlayerEntities;
+            if (entities == null || !entities.TryGetValue(system.MainPlayerID, out var localPlayer) || localPlayer?.PlayerModel == null)
+                return;
+            var objects = GamobjectCheker.i.obs;
+            if (objects.Count == 0 || objects[0] == null) return;
+
             players.Clear();
             playernames.Clear();
-            foreach (var name in PlayerSystem.Instance.PlayerEntities.Values)
+            foreach (var entity in entities.Values)
             {
-                playernames.Add(name.PlayerModel.NickName);
+                var nickname = entity?.PlayerModel?.NickName;
+                if (!string.IsNullOrEmpty(nickname)) playernames.Add(nickname);
             }
 
-            for (int i = 0; i < GamobjectCheker.i.obs[0].transform.childCount; i++)
+            var root = objects[0].transform;
+            for (int childIndex = 0; childIndex < root.childCount; childIndex++)
             {
-                var a = GamobjectCheker.i.obs[0].transform.GetChild(i).FindChild("ActiveRoot/DisplayRoot/OffsetRoot/StateRoot/名字文字").GetComponent<TextMeshProUGUI>().text;
-                var b = GamobjectCheker.i.obs[0].transform.GetChild(i).GetComponent<UGUI_Follower>().field_Public_Transform_0;
-                if (b == null) b = GamobjectCheker.i.obs[0].transform.GetChild(i).GetComponent<UGUI_Follower>().field_Public_Transform_1;
-                if (b == null) b = GamobjectCheker.i.obs[0].transform.GetChild(i).GetComponent<UGUI_Follower>().field_Public_Transform_2;
-
-                if (a == null) stc.Log("a null");
-                if (b == null) stc.Log("b null");
-                foreach (var c in playernames)
-                {
-                    if (b.root.GetComponent<KinematicCharacterMotor>() != null) b = b.root;
-                    if (a == c) players.TryAdd(a, b);
-                }
+                var child = root.GetChild(childIndex);
+                var label = child.FindChild("ActiveRoot/DisplayRoot/OffsetRoot/StateRoot/名字文字")?.GetComponent<TextMeshProUGUI>();
+                var follower = child.GetComponent<UGUI_Follower>();
+                if (label == null || follower == null) continue;
+                var target = follower.field_Public_Transform_0;
+                if (target == null) target = follower.field_Public_Transform_1;
+                if (target == null) target = follower.field_Public_Transform_2;
+                if (target == null || !playernames.Contains(label.text)) continue;
+                if (target.root.GetComponent<KinematicCharacterMotor>() != null) target = target.root;
+                players.TryAdd(label.text, target);
             }
-            mainplayername = PlayerSystem.Instance.PlayerEntities[PlayerSystem.Instance.MainPlayerID].PlayerModel.NickName;
-            if (mainplayer==null)mainplayer = players[mainplayername].root.GetComponent<KinematicCharacterMotor>();
+            mainplayername = localPlayer.PlayerModel.NickName;
+            if (mainplayer == null && players.TryGetValue(mainplayername, out var localTransform))
+                mainplayer = localTransform.root.GetComponent<KinematicCharacterMotor>();
             
         }
         bool isonce = false;
@@ -105,42 +113,48 @@ namespace mod
         public void updata()
         { 
             _chat.Tick();
-            if (UIChatSystem.Instance == null) return;
-            if (UIChatSystem.Instance.ChatModel == null) return;
-            if (PlayerSystem.Instance == null) return;
             if (SceneManager.GetActiveScene().name != "Home_Day_001_Modify") return;
 
-            if (players.Count != PlayerSystem.Instance.PlayerEntities.Count || mainplayer == null)
-            {
+            // Player discovery does not depend on the chat window being created.
+            var entities = PlayerSystem.Instance?.PlayerEntities;
+            if (entities != null && (players.Count != entities.Count || mainplayer == null))
                 Init();
-                if (!isonce)
-                {
-                    once();
-                    isonce = true;
-                }
+            if (mainplayer == null) return; // The tools below operate on the player motor.
+            if (!isonce)
+            {
+                once();
+                isonce = true;
             }
             NetPlayer.Instance.updata();
-
-            var text = mainplayer.transform.position;
-            if (index != UIChatSystem.Instance.ChatModel.ChatMessages[eChatChannelType.Current].Count)
-            {
-                //UIChatSystem.
-                index = UIChatSystem.Instance.ChatModel.ChatMessages[eChatChannelType.Current].Count;
-                var a = UIChatSystem.Instance.ChatModel.ChatMessages[eChatChannelType.Current];
-                if (index > 0)
-                {
-                    command(a[index - 1].PlayerNickName, a[index - 1].Message, a[index - 1].ChatMessageType);
-                    Message = a[index - 1].Message;
-                    MsgName = a[index - 1].PlayerNickName;
-                    //test
-                    stc.Log(MsgName + " " + Message + " " + a[index - 1].ChatMessageType);
-                }
-                if (index >= 499) { UIChatSystem.Instance.ChatModel.ChatMessages[eChatChannelType.Current].Clear(); }
-            }
+            PollChatMessages();
             updatecommand(MsgName, Message);
             Message = "";
             //if (IHomeSystem.sys.homeDataModel != null) IHomeSystem.sys.homeDataModel.FurnitureNum = 0;
         }
+        private void PollChatMessages()
+        {
+            // An unopened/uninitialized chat window only disables chat polling.
+            var channels = UIChatSystem.Instance?.ChatModel?.ChatMessages;
+            if (channels == null || !channels.TryGetValue(eChatChannelType.Current, out var messages) || messages == null)
+                return;
+            var count = messages.Count;
+            if (index == count) return;
+            index = count;
+            if (count > 0)
+            {
+                var latest = messages[count - 1];
+                command(latest.PlayerNickName, latest.Message, latest.ChatMessageType);
+                Message = latest.Message;
+                MsgName = latest.PlayerNickName;
+                stc.Log(MsgName + " " + Message + " " + latest.ChatMessageType);
+            }
+            if (count >= 499)
+            {
+                messages.Clear();
+                index = 0;
+            }
+        }
+
         public void updatecommand(string MsgName,string Message)
         {
             if (Stute == Stute_tokensys.Qizi5ing) Game_Qizi5.i.game.Updata();

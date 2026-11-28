@@ -1,0 +1,14 @@
+using System;
+using System.IO;
+using System.Linq;
+using UnityEngine;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine.SceneManagement;
+public static class ScenePolish {
+ [Serializable]class Report{public string status,detail;public string[] disabledRoots;public string focusRoot;public Bounds bounds;}
+ public static GameObject MainRoot(Scene scene){return scene.GetRootGameObjects().FirstOrDefault(r=>r.name.StartsWith("233")||r.name.Contains("主场景"));}
+ public static Bounds MainBounds(Scene scene){var root=MainRoot(scene);if(!root)throw new Exception("Main-scene root 233 not found");var rs=root.GetComponentsInChildren<Renderer>(false).Where(r=>r.enabled&&r.bounds.size.sqrMagnitude>0&&r.bounds.size.magnitude<5000).ToArray();if(rs.Length==0)throw new Exception("Main scene has no enabled geometry");var xs=rs.Select(r=>r.bounds.center.x).OrderBy(v=>v).ToArray();var ys=rs.Select(r=>r.bounds.center.y).OrderBy(v=>v).ToArray();var zs=rs.Select(r=>r.bounds.center.z).OrderBy(v=>v).ToArray();int lo=(int)(rs.Length*.03f),hi=Math.Min(rs.Length-1,(int)(rs.Length*.97f));var b=new Bounds();b.SetMinMax(new Vector3(xs[lo],ys[lo],zs[lo]),new Vector3(xs[hi],ys[hi],zs[hi]));return b;}
+ public static void Run(){var report=new Report();try{var scene=EditorSceneManager.OpenScene("Assets/Scenes/ExportedScene.unity");var disabled=scene.GetRootGameObjects().Where(r=>new[]{"TOD","投影","碰撞","特效","活动家具"}.Any(term=>r.name.IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0)).ToArray();foreach(var root in disabled)root.SetActive(false);report.disabledRoots=disabled.Select(r=>r.name).ToArray();var bounds=MainBounds(scene);report.bounds=bounds;report.focusRoot=MainRoot(scene).name;var camera=Camera.main;if(!camera)throw new Exception("MainCamera missing");float radius=Mathf.Max(20,Mathf.Max(bounds.extents.x,bounds.extents.z));camera.transform.position=bounds.center+new Vector3(radius*.8f,radius*.85f,-radius*1.4f);camera.transform.LookAt(bounds.center);camera.nearClipPlane=.3f;camera.farClipPlane=Mathf.Max(2000,bounds.size.magnitude*4);camera.clearFlags=CameraClearFlags.SolidColor;camera.backgroundColor=new Color(.09f,.12f,.16f);EditorSceneManager.MarkSceneDirty(scene);EditorSceneManager.SaveScene(scene);AssetDatabase.SaveAssets();report.status="partial-scene-polished";report.detail="Helper roots disabled, not deleted. Main camera frames main-scene root; remote activity furniture does not affect framing.";Write(report);EditorApplication.Exit(0);}catch(Exception e){report.status="polish-failed";report.detail=e.ToString();Write(report);EditorApplication.Exit(7);}}
+ static void Write(Report report){var evidence=Path.Combine(Directory.GetParent(Application.dataPath).FullName,"Evidence");Directory.CreateDirectory(evidence);File.WriteAllText(Path.Combine(evidence,"polish-result.json"),JsonUtility.ToJson(report,true));Debug.Log("SCENE_POLISH "+JsonUtility.ToJson(report));}
+}

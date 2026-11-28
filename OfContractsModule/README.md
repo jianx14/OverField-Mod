@@ -1,6 +1,26 @@
 # OF_SF 区服内容目录
 
-本模块适用 overfiled-mod `d97ad47648f4ac1d6cbd28b225ebdb30a8b3d089`。它在 Mod 已有的 Alt+9 控制台添加 `ofcatalog`。小游戏使用本地已加载模块的公开指令，指南可以由服主增删。原有中国象棋 F9、画板 F8、聊天和房间入口继续使用。区服存档由 OF_SF 管理，小游戏房间、同步、游戏规则和本地表现仍由 Mod 提供。
+本模块适用 overfiled-mod `d97ad47648f4ac1d6cbd28b225ebdb30a8b3d089`。它在 Mod 已有的 Alt+9 控制台添加 `ofcatalog`。小游戏使用本地已加载模块的公开指令，指南可以由服主增删。所有模块的启动快捷键已移除，保留 Alt+9 控制台；模块入口统一由本模块发现并调用。聊天和房间指令继续使用。区服存档由 OF_SF 管理，小游戏房间、同步、游戏规则和本地表现仍由 Mod 提供。
+
+## 本地统一入口（无需配置区服或联网）
+
+按 Alt+9 打开控制台：
+
+```text
+ofcatalog modules
+ofcatalog module chinese_chess
+ofcatalog module draw_guess open
+ofcatalog module bilibili_screen open
+ofcatalog module game_optimizer open
+ofcatalog module home_editor open
+ofcatalog module local_home open
+ofcatalog module logic_main coordinates-on
+ofcatalog module chinese_chess close
+```
+
+`modules` 列出当前加载的全部热更新模块及其公开动作。`module <模块 ID> [动作]` 默认执行 `open`；后台模块会注明无交互入口。每次调用都重新查询当前实例，卸载后不可调用，热更新后立即使用新版动作，不缓存模块委托。原区服内容目录继续使用 `ofcatalog`、`ofcatalog refresh` 和 `ofcatalog open <内容 ID>`；区服配置缺失不影响本地模块控制。`jianx14.chess`、`jianx14.draw` 也走模块公开的 `open` 动作。
+
+性能优化和聊天防护等后台逻辑仍按模块生命周期和配置运行。Escape、移动、绘画、已运行工具的交互操作键保留；F5/F6/F7/F8/F9/F10、数字 3 飞行等功能启动或切换入口已收拢为公开动作。
 
 ## 已安装 Mod 的玩家
 
@@ -20,8 +40,8 @@
 
 | 本地入口编号 | 需要的已加载模块 | 行为 |
 | --- | --- | --- |
-| `jianx14.chess` | `chinese_chess` | 用模块已有的 `xq` 打开象棋面板 |
-| `jianx14.draw` | `draw_guess` | 用模块已有的 `dg` 打开画板 |
+| `jianx14.chess` | `chinese_chess` | 调用模块的 `open` 动作打开象棋面板 |
+| `jianx14.draw` | `draw_guess` | 调用模块的 `open` 动作打开画板 |
 | `kind: guide` | 内容目录模块 | 在控制台阅读纯文本指南 |
 
 网络读取由玩家输入目录指令触发。模块只向配置的区服读取 `/of-contracts/v1/realm`、`/of-contracts/v1/content`。读取上限为 64 KiB，按原始字节验证 SHA-256，区服发布切换时最多重读一轮。不兼容或临时不可达会显示错误。未知入口被忽略。指南里的尖括号以全角字符显示，Unity 富文本不会解释其内容。扩展可以通过进程环境变量 `OF_SF_REALM_URL`、`OF_SF_REALM_CA` 指定同样配置；设置了 URL 时两者优先于文件。仅本机测试允许环回 HTTP。正式环境使用 HTTPS；指定私有 CA 时验证服务端用途、主机名和证书链，不查询私有 CA 的吊销列表。

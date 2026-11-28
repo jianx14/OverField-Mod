@@ -1,0 +1,18 @@
+# Unity local caches and extracted proprietary game content
+UnityProject/Library/
+UnityProject/Temp/
+UnityProject/Logs/
+UnityProject/UserSettings/
+UnityProject/Evidence/
+UnityProject/Assets/Extracted/
+UnityProject/Assets/Extracted.meta
+UnityProject/Assets/ExtractedScene.prefab*
+UnityProject/Assets/ExportedScene.unity*
+UnityProject/Assets/Scenes/
+UnityProject/Assets/Scenes.meta
+UnityProject/Assets/ImportedFBX/
+UnityProject/Assets/ImportedFBX.meta
+UnityProject/Packages/packages-lock.json
+UnityProject/*.csproj
+UnityProject/*.sln
+UnityProject/*.slnx

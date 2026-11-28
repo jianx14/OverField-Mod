@@ -9,6 +9,7 @@
 - `HomeEditorModule/`、`LocalHomeModule/`：家园编辑与本地家园功能。
 - `ChatGuardModule/`、`ChineseChessModule/`、`DrawGuessModule/`、`GameOptimizerModule/`：聊天保护、象棋、你画我猜与性能优化模块。
 - `服务器/`：频道聊天服务器、客户端库、共享协议及测试程序。
+- [BilibiliScreenModule](BilibiliScreenModule/README.md)：可热更新的世界内 B站共看屏幕；各客户端直连视频，频道服务器只同步控制与进度。
 - `TcpFileServer/`：模块文件分发服务器。
 - `VersionManifestGenerator/`、`build/`：热更新清单生成器与共享构建配置。
 - `tools/`：验证程序、录制脚本及资源导出工具源码。

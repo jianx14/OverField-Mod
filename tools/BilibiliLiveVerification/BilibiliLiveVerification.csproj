@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net6.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors><CheckEolTargetFramework>false</CheckEolTargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Newtonsoft.Json"><HintPath>../../libs/Newtonsoft.Json.dll</HintPath></Reference>
+    <Compile Include="../../BilibiliScreenModule/LiveSource.cs" Link="LiveSource.cs" />
+    <Compile Include="../../BilibiliScreenModule/LiveRoomInput.cs" Link="LiveRoomInput.cs" />
+    <Compile Include="../../BilibiliScreenModule/DashMedia.cs" Link="DashMedia.cs" />
+    <Compile Include="../../BilibiliScreenModule/BilibiliSource.cs" Link="BilibiliSource.cs" />
+    <Compile Include="../../BilibiliScreenModule/ProgressiveDash.cs" Link="ProgressiveDash.cs" />
+    <Compile Include="../../BilibiliScreenModule/MediaPlaylist.cs" Link="MediaPlaylist.cs" />
+    <Compile Include="../../BilibiliScreenModule/BilibiliPaths.cs" Link="BilibiliPaths.cs" />
+  </ItemGroup>
+</Project>

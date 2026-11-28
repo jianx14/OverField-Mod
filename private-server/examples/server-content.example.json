@@ -1,0 +1,20 @@
+{
+  "notices": [
+    {
+      "noticeId": 900001,
+      "type": 1,
+      "title": "本地服务器公告示例（请编辑后发布）",
+      "content": [
+        { "orderId": 1, "text": "这是合成的公告示例，请替换为实际公告内容。" }
+      ],
+      "startTime": 0,
+      "endTime": 0,
+      "lastUpdTime": 0,
+      "orderId": 1,
+      "beforeLoginPopup": false,
+      "afterLoginPopup": false,
+      "refreshRedPoint": true
+    }
+  ],
+  "activities": []
+}

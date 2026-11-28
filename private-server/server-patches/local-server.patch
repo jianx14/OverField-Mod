@@ -358,18 +358,21 @@ index aa029e5..4768db2 100644
 +	s.conn.Send(0, notice)
  }
 diff --git a/game/game.go b/game/game.go
-index 47aa9c8..fed44f3 100644
+index 47aa9c8..bffaf69 100644
 --- a/game/game.go
 +++ b/game/game.go
-@@ -5,6 +5,7 @@ import (
+@@ -3,8 +3,10 @@ package game
+ import (
+ 	"errors"
  	"fmt"
++	"os"
  	"runtime"
  	"runtime/debug"
 +	"sync"
  	"sync/atomic"
  	"time"
  
-@@ -35,6 +36,9 @@ type Game struct {
+@@ -35,6 +37,9 @@ type Game struct {
  	chatInfo            *ChatInfo
  	checkPlayerTimer    *time.Timer
  	doneChan            chan struct{}
@@ -379,7 +382,7 @@ index 47aa9c8..fed44f3 100644
  }
  
  func (g *Game) LoadPlayerNum() int64 { return atomic.LoadInt64(&playerNum) }
-@@ -80,11 +84,12 @@ func NewGame(router *gin.Engine) *Game {
+@@ -80,13 +85,15 @@ func NewGame(router *gin.Engine) *Game {
  	conf := config.GetGame()
  	log.NewGame()
  	g := &Game{
@@ -396,8 +399,11 @@ index 47aa9c8..fed44f3 100644
 +		stoppedChan: make(chan struct{}),
  	}
  	g.newRouter()
++	g.RegisterMailAdmin(router, os.Getenv("LOLO_MAIL_ADMIN_TOKEN"))
  	// 初始化场景配置
-@@ -110,8 +115,20 @@ func (g *Game) gameMainLoop() {
+ 	model.ChannelTick = time.Duration(alg.MaxInt(int(model.ChannelTick.Milliseconds()), gdconf.GetConstant().ChannelTick)) * time.Millisecond
+ 	model.OneSTickCount = int64(time.Second / model.ChannelTick)
+@@ -110,8 +117,20 @@ func (g *Game) gameMainLoop() {
  			log.Game.Errorf("error: %s", err)
  			log.Game.Errorf("Stack trace: %s", string(debug.Stack()))
  			log.Game.Error("----------------------------------------------------------------------------")
@@ -419,7 +425,7 @@ index 47aa9c8..fed44f3 100644
  	}()
  	for {
  		select {
-@@ -119,6 +136,10 @@ func (g *Game) gameMainLoop() {
+@@ -119,6 +138,10 @@ func (g *Game) gameMainLoop() {
  			return
  		case <-syncWorldTimer.C:
  			g.worldTask.Tick()
@@ -430,7 +436,7 @@ index 47aa9c8..fed44f3 100644
  			syncWorldTimer.Reset(model.ChannelTick)
  		case task := <-g.taskChan:
  			g.taskRun(task)
-@@ -171,8 +192,14 @@ func (g *Game) checkPlayer() {
+@@ -171,8 +194,14 @@ func (g *Game) checkPlayer() {
  	playerList := make([]*model.Player, 0)
  	for _, player := range g.userMap {
  		if player.IsOffline() {
@@ -445,7 +451,7 @@ index 47aa9c8..fed44f3 100644
  		}
  		if player.IsSave() {
  			player.SavePlayer()
-@@ -209,6 +236,7 @@ func (g *Game) offlinePlayer(player *model.Player, reason proto.PlayerOfflineRea
+@@ -209,6 +238,7 @@ func (g *Game) offlinePlayer(player *model.Player, reason proto.PlayerOfflineRea
  		player.LoginUUID != player2.LoginUUID || player.NetFreeze {
  		return
  	}
@@ -453,7 +459,7 @@ index 47aa9c8..fed44f3 100644
  	if reason != proto.PlayerOfflineReason_PlayerOfflineReason_NONE {
  		g.send(player, 0, &proto.PlayerOfflineRsp{
  			Status:             proto.StatusCode_StatusCode_OK,
-@@ -229,8 +257,7 @@ func (g *Game) offlinePlayer(player *model.Player, reason proto.PlayerOfflineRea
+@@ -229,8 +259,7 @@ func (g *Game) offlinePlayer(player *model.Player, reason proto.PlayerOfflineRea
  // 彻底移除玩家
  func (g *Game) kickPlayer(player *model.Player) {
  	player2 := g.GetUser(player.UserId)
@@ -463,7 +469,7 @@ index 47aa9c8..fed44f3 100644
  		return
  	}
  	player.Online = false
-@@ -274,16 +301,35 @@ func (g *Game) InvokePlayerFunc(userId uint32, fn func(s *model.Player), timeout
+@@ -274,16 +303,35 @@ func (g *Game) InvokePlayerFunc(userId uint32, fn func(s *model.Player), timeout
  	}
  }
  
@@ -1885,7 +1891,7 @@ index 0000000..d510826
 +	return records[start:end], total, nil
 +}
 diff --git a/game/model/item.go b/game/model/item.go
-index 7d01c46..11d1278 100644
+index 7d01c46..b4d2d25 100644
 --- a/game/model/item.go
 +++ b/game/model/item.go
 @@ -4,6 +4,7 @@ import (
@@ -1909,7 +1915,46 @@ index 7d01c46..11d1278 100644
  						return list
  					}(),
  				},
-@@ -988,6 +992,7 @@ func (i *ItemHeadInfo) ItemDetail() *proto.ItemDetail {
+@@ -849,7 +853,12 @@ type ItemPetInfo struct {
+ 	BadgeIds     []uint32            `json:"badgeIds,omitempty"`       // 解锁的 徽章ids
+ }
+ 
+-type PetIntegrityData struct{}
++// PetIntegrityData preserves the native pet attribute/value pair in saved items.
++// Attribute zero is HP and must not be treated as an absent attribute.
++type PetIntegrityData struct {
++	Attr  proto.PetAttribute `json:"attr"`
++	Value uint32             `json:"value"`
++}
+ 
+ func (i *ItemModel) GetItemPetInfoMap() map[uint32]*ItemPetInfo {
+ 	if i == nil {
+@@ -911,6 +920,15 @@ func (i *ItemPetInfo) ItemDetail() *proto.ItemDetail {
+ }
+ 
+ func (i *ItemPetInfo) GetPbPetInstance() *proto.PetInstance {
++	if i == nil || i.ItemBaseInfo == nil {
++		return nil
++	}
++	integrity := make([]*proto.PetIntegrityData, 0, len(i.Integrity))
++	for _, attr := range i.Integrity {
++		if attr != nil {
++			integrity = append(integrity, &proto.PetIntegrityData{Attr: attr.Attr, Value: attr.Value})
++		}
++	}
+ 	return &proto.PetInstance{
+ 		ItemId:       i.ItemId,
+ 		InstanceId:   i.InstanceId,
+@@ -919,7 +937,7 @@ func (i *ItemPetInfo) GetPbPetInstance() *proto.PetInstance {
+ 		NatureId:     i.NatureId,
+ 		SpecialColor: i.SpecialColor,
+ 		IntegrityId:  i.IntegrityId,
+-		Integrity:    make([]*proto.PetIntegrityData, 0),
++		Integrity:    integrity,
+ 		Star:         i.Star,
+ 		CatchSceneId: i.CatchSceneId,
+ 		CatchAreaId:  i.CatchAreaId,
+@@ -988,6 +1006,7 @@ func (i *ItemHeadInfo) ItemDetail() *proto.ItemDetail {
  			Item: &proto.ItemInfo_BaseItem{
  				BaseItem: &proto.BaseItem{
  					ItemId: i.HeadId,
@@ -3121,10 +3166,10 @@ index 0000000..0441323
 +	return rewards, pack, nil
 +}
 diff --git a/game/model/user.go b/game/model/user.go
-index a6983d1..2ec06f5 100644
+index a6983d1..54e8220 100644
 --- a/game/model/user.go
 +++ b/game/model/user.go
-@@ -11,27 +11,33 @@ import (
+@@ -11,27 +11,34 @@ import (
  )
  
  type Player struct {
@@ -3176,10 +3221,11 @@ index a6983d1..2ec06f5 100644
 +	Life                 *LifeModel                 `json:"life,omitempty"`
 +	Fishing              *FishingModel              `json:"fishing,omitempty"`
 +	Dye                  *DyeModel                  `json:"dye,omitempty"`
++	Mail                 *MailModel                 `json:"mail,omitempty"`
  }
  
  // 将玩家状态重置成在线
-@@ -40,7 +46,10 @@ func (s *Player) Init(conn ofnet.Conn, uuid string) {
+@@ -40,7 +47,10 @@ func (s *Player) Init(conn ofnet.Conn, uuid string) {
  	s.Online = true
  	s.NetFreeze = false
  	s.LoginUUID = uuid
@@ -3191,7 +3237,7 @@ index a6983d1..2ec06f5 100644
  }
  
  func (s *Player) GetSeqId() uint32 {
-@@ -66,6 +75,7 @@ var (
+@@ -66,6 +76,7 @@ var (
  )
  
  func (s *Player) IsSave() bool {
@@ -3199,7 +3245,7 @@ index a6983d1..2ec06f5 100644
  	if s.ActiveTime.Before(s.LastSaveTime) || s.SaveLock {
  		return false
  	}
-@@ -76,6 +86,7 @@ func (s *Player) IsSave() bool {
+@@ -76,6 +87,7 @@ func (s *Player) IsSave() bool {
  }
  
  func (s *Player) IsOffline() bool {
@@ -3207,7 +3253,7 @@ index a6983d1..2ec06f5 100644
  	if s.SaveLock {
  		return false
  	}
-@@ -85,25 +96,70 @@ func (s *Player) IsOffline() bool {
+@@ -85,25 +97,70 @@ func (s *Player) IsOffline() bool {
  	return false
  }
  
@@ -3293,7 +3339,7 @@ index a6983d1..2ec06f5 100644
 +	return err
 +}
 diff --git a/game/player_basic.go b/game/player_basic.go
-index 5b461fb..a36a134 100644
+index 5b461fb..2e7c10e 100644
 --- a/game/player_basic.go
 +++ b/game/player_basic.go
 @@ -7,6 +7,7 @@ import (
@@ -3382,7 +3428,7 @@ index 5b461fb..a36a134 100644
  		rsp.QuestDetail = s.GetQuestDetail()
  		rsp.QuestionnaireInfo = s.GetPlayerQuestionnaireInfo()
  		rsp.UnlockFunctions = s.GetUnlockFunctions()
-@@ -209,12 +228,17 @@ func (g *Game) loginGame(s *model.Player) {
+@@ -209,12 +228,22 @@ func (g *Game) loginGame(s *model.Player) {
  	g.GatherSceneLimitRecoveryNotice(s)
  	// 物品
  	g.AllPackNotice(s)
@@ -3394,13 +3440,31 @@ index 5b461fb..a36a134 100644
  	g.getWordInfo().joinSceneChannel(s)
  	// 初始化聊天
  	g.chatInit(s)
++	g.ResetServerActivityNotice(s)
++	g.ServerActivityNotice(s)
++	if err := g.SyncMailbox(s, true); err != nil {
++		log.Game.Errorf("UserId:%v 同步邮件失败:%v", s.UserId, err)
++	}
 +	if config.GetGame().Sandbox {
 +		g.SandboxActionUnlockNotice(s)
 +	}
  	g.send(s, 0, &proto.GmNotice{
  		Status: proto.StatusCode_StatusCode_OK,
  		Notice: alg.ProjectNotice,
-@@ -258,33 +282,53 @@ func (g *Game) ChangeNickName(s *model.Player, msg *alg.GameMsg) {
+@@ -229,6 +258,12 @@ func (g *Game) PlayerPing(s *model.Player, msg *alg.GameMsg) {
+ 		ServerTimeMs: time.Now().UnixMilli(),
+ 	}
+ 	defer g.send(s, msg.PacketId, rsp)
++	if s.UserId != 0 {
++		g.ServerActivityNotice(s)
++		if err := g.SyncMailbox(s, true); err != nil && log.Game != nil {
++			log.Game.Errorf("UserId:%v 同步邮件失败:%v", s.UserId, err)
++		}
++	}
+ }
+ 
+ func (g *Game) ChangeNickName(s *model.Player, msg *alg.GameMsg) {
+@@ -258,33 +293,53 @@ func (g *Game) ChangeNickName(s *model.Player, msg *alg.GameMsg) {
  }
  
  func (g *Game) UnlockHeadList(s *model.Player, msg *alg.GameMsg) {
@@ -3468,7 +3532,7 @@ index 5b461fb..a36a134 100644
  }
  
  func (g *Game) ChangePhoneBackground(s *model.Player, msg *alg.GameMsg) {
-@@ -370,7 +414,20 @@ func (g *Game) GamePlayReward(s *model.Player, msg *alg.GameMsg) {
+@@ -370,7 +425,20 @@ func (g *Game) GamePlayReward(s *model.Player, msg *alg.GameMsg) {
  }
  
  func (g *Game) AcceptQuest(s *model.Player, msg *alg.GameMsg) {
@@ -3490,7 +3554,7 @@ index 5b461fb..a36a134 100644
  	rsp := &proto.AcceptQuestRsp{
  		Status: proto.StatusCode_StatusCode_OK,
  		Quest: &proto.Quest{
-@@ -502,13 +559,6 @@ func (g *Game) PlayerVitality(s *model.Player, msg *alg.GameMsg) {
+@@ -502,13 +570,6 @@ func (g *Game) PlayerVitality(s *model.Player, msg *alg.GameMsg) {
  }
  
  func (g *Game) TreasureIllustrationInfo(s *model.Player, msg *alg.GameMsg) {
@@ -3506,7 +3570,7 @@ index 5b461fb..a36a134 100644
  	defer g.send(s, msg.PacketId, rsp)
  }
 diff --git a/game/player_character.go b/game/player_character.go
-index da4e394..23775ca 100644
+index da4e394..eb89d30 100644
 --- a/game/player_character.go
 +++ b/game/player_character.go
 @@ -1,6 +1,8 @@
@@ -3677,6 +3741,18 @@ index da4e394..23775ca 100644
  }
  
  func (g *Game) CharacterEquipUpdate(s *model.Player, msg *alg.GameMsg) {
+@@ -268,10 +299,10 @@ func (g *Game) CharacterEquipUpdate(s *model.Player, msg *alg.GameMsg) {
+ 	}()
+ 
+ 	upCharacterList := make(map[uint32]struct{}, 2)
++	upCharacterList[req.CharId] = struct{}{}
+ 	defer func() {
+ 		g.SceneActionCharacterUpdate(
+ 			s, proto.SceneActionType_SceneActionType_UPDATE_EQUIP, alg.OrNum(upCharacterList)...)
+-		upCharacterList[req.CharId] = struct{}{}
+ 	}()
+ 
+ 	equipmentPreset := characterInfo.GetEquipmentPreset(req.EquipmentPreset.PresetIndex)
 @@ -360,40 +391,92 @@ func (g *Game) CharacterEquipUpdate(s *model.Player, msg *alg.GameMsg) {
  }
  
@@ -4077,16 +4153,19 @@ index 64d8112..3bfe374 100644
  	rsp.Status = proto.StatusCode_StatusCode_OK
  }
 diff --git a/game/player_item.go b/game/player_item.go
-index 46e7b29..08182cd 100644
+index 46e7b29..e1a83c9 100644
 --- a/game/player_item.go
 +++ b/game/player_item.go
-@@ -1,11 +1,37 @@
+@@ -1,11 +1,40 @@
  package game
  
  import (
 +	"errors"
++	"sort"
++
 +	"gucooing/lolo/config"
  	"gucooing/lolo/game/model"
++	"gucooing/lolo/gdconf"
  	"gucooing/lolo/pkg/alg"
  	"gucooing/lolo/protocol/proto"
  )
@@ -4118,7 +4197,7 @@ index 46e7b29..08182cd 100644
  func (g *Game) AllPackNotice(s *model.Player) {
  	itemModel := s.GetItemModel()
  	baseMap := itemModel.GetItemBaseMap()
-@@ -15,10 +41,11 @@ func (g *Game) AllPackNotice(s *model.Player) {
+@@ -15,10 +44,11 @@ func (g *Game) AllPackNotice(s *model.Player) {
  	posterMap := itemModel.GetItemPosterMap()
  	inscriptionMap := itemModel.GetItemInscriptionMap()
  	petMap := itemModel.GetItemPetInfoMap()
@@ -4131,7 +4210,7 @@ index 46e7b29..08182cd 100644
  		TempPackMaxSize: 30,
  		IsClearTempPack: false,
  	}
-@@ -45,6 +72,12 @@ func (g *Game) AllPackNotice(s *model.Player) {
+@@ -45,6 +75,12 @@ func (g *Game) AllPackNotice(s *model.Player) {
  	for _, v := range petMap {
  		notice.Items = append(notice.Items, v.ItemDetail())
  	}
@@ -4144,6 +4223,40 @@ index 46e7b29..08182cd 100644
  }
  
  func (g *Game) PackNoticeByItems(s *model.Player, items []*proto.ItemDetail) {
+@@ -114,10 +150,31 @@ func (g *Game) PosterIllustrationList(s *model.Player, msg *alg.GameMsg) {
+ 		PosterIllustrations: make([]*proto.PosterIllustration, 0, len(posterMap)),
+ 	}
+ 	defer g.send(s, msg.PacketId, rsp)
++	seen := make(map[uint32]struct{}, len(posterMap))
+ 	for _, v := range posterMap {
+-		alg.AddList(&rsp.PosterIllustrations, &proto.PosterIllustration{
+-			PosterIllustrationId: v.PosterId,
++		if v == nil {
++			continue
++		}
++		conf := gdconf.GetPosterAllInfo(v.PosterId)
++		if conf == nil || conf.PosterInfo == nil || conf.PosterInfo.IllustrationID <= 0 {
++			continue
++		}
++		illustrationID := uint32(conf.PosterInfo.IllustrationID)
++		illustration := gdconf.GetPosterAllInfo(illustrationID)
++		if illustration == nil || illustration.PosterIllustration == nil {
++			continue
++		}
++		if _, exists := seen[illustrationID]; exists {
++			continue
++		}
++		seen[illustrationID] = struct{}{}
++		// Owned posters unlock their configured illustration, including hidden entries.
++		rsp.PosterIllustrations = append(rsp.PosterIllustrations, &proto.PosterIllustration{
++			PosterIllustrationId: illustrationID,
+ 			Status:               proto.RewardStatus_Reward,
+ 		})
+ 	}
++	sort.Slice(rsp.PosterIllustrations, func(i, j int) bool {
++		return rsp.PosterIllustrations[i].PosterIllustrationId < rsp.PosterIllustrations[j].PosterIllustrationId
++	})
+ }
 diff --git a/game/player_life.go b/game/player_life.go
 index cae477a..cb352d5 100644
 --- a/game/player_life.go
@@ -4423,7 +4536,7 @@ index 0000000..dc03068
 +	g.send(s, 0, s.SandboxActionUnlockNotice())
 +}
 diff --git a/game/player_scene.go b/game/player_scene.go
-index 2b3ac20..a07c64f 100644
+index 2b3ac20..4324a37 100644
 --- a/game/player_scene.go
 +++ b/game/player_scene.go
 @@ -28,6 +28,10 @@ func (g *Game) PlayerSceneRecord(s *model.Player, msg *alg.GameMsg) {
@@ -4493,6 +4606,64 @@ index 2b3ac20..a07c64f 100644
  	if s.CurScene.GetSceneId() != newCurScene.GetSceneId() { // 场景切换。更新场景
  		s.LastScene = s.CurScene
  		s.CurScene = newCurScene
+@@ -328,53 +355,14 @@ func (g *Game) TakeOutFurniture(s *model.Player, msg *alg.GameMsg) {
+ 
+ func (g *Game) SceneSitChair(s *model.Player, msg *alg.GameMsg) {
+ 	req := msg.Body.(*proto.SceneSitChairReq)
+-	rsp := &proto.SceneSitChairRsp{
+-		Status:   proto.StatusCode_StatusCode_OK,
+-		PlayerId: s.UserId,
+-		ChairId:  req.ChairId,
+-		IsSit:    req.IsSit,
+-	}
+-	defer g.send(s, msg.PacketId, rsp)
+-	scenePlayer := g.getWordInfo().getScenePlayer(s)
+-	if scenePlayer == nil ||
+-		scenePlayer.channelInfo == nil {
+-		rsp.Status = proto.StatusCode_StatusCode_PLAYER_NOT_IN_CHANNEL
+-		log.Game.Warnf("玩家:%v没有加入房间", s.UserId)
+-		return
+-	}
+-	scenePlayer.channelInfo.chairSyncChan <- &ChairSyncCtx{
+-		SyncMsg:  rsp,
+-		PlayerId: s.UserId,
+-		ChairId:  req.ChairId,
+-		SeatId:   req.SeatId,
+-		IsSit:    req.IsSit,
+-	}
++	rsp := &proto.SceneSitChairRsp{Status: proto.StatusCode_StatusCode_OK, PlayerId: s.UserId, ChairId: req.ChairId, SeatId: req.SeatId, IsSit: req.IsSit}
++	g.queueChair(s, msg.PacketId, req.ChairId, req.SeatId, req.IsSit, rsp)
+ }
+ 
+ func (g *Game) SceneSitVehicle(s *model.Player, msg *alg.GameMsg) {
+ 	req := msg.Body.(*proto.SceneSitVehicleReq)
+-	rsp := &proto.SceneSitVehicleRsp{
+-		Status:   proto.StatusCode_StatusCode_OK,
+-		PlayerId: s.UserId,
+-		ChairId:  req.ChairId,
+-		SeatId:   req.SeatId,
+-		IsSit:    req.IsSit,
+-	}
+-	defer g.send(s, msg.PacketId, rsp)
+-	scenePlayer := g.getWordInfo().getScenePlayer(s)
+-	if scenePlayer == nil ||
+-		scenePlayer.channelInfo == nil {
+-		rsp.Status = proto.StatusCode_StatusCode_PLAYER_NOT_IN_CHANNEL
+-		log.Game.Warnf("玩家:%v没有加入房间", s.UserId)
+-		return
+-	}
+-	scenePlayer.channelInfo.chairSyncChan <- &ChairSyncCtx{
+-		SyncMsg:  rsp,
+-		PlayerId: s.UserId,
+-		ChairId:  int64(req.ChairId),
+-		SeatId:   req.SeatId,
+-		IsSit:    req.IsSit,
+-	}
++	rsp := &proto.SceneSitVehicleRsp{Status: proto.StatusCode_StatusCode_OK, PlayerId: s.UserId, ChairId: req.ChairId, SeatId: req.SeatId, IsSit: req.IsSit}
++	g.queueChair(s, msg.PacketId, int64(req.ChairId), req.SeatId, req.IsSit, rsp)
+ }
+ 
+ func (g *Game) ChangeMusicalItem(s *model.Player, msg *alg.GameMsg) {
 diff --git a/game/player_shop.go b/game/player_shop.go
 index 51ba8ff..98047ac 100644
 --- a/game/player_shop.go
@@ -4971,7 +5142,7 @@ index 0000000..5a92a97
 +	return modern, legacy
 +}
 diff --git a/game/scene_channel.go b/game/scene_channel.go
-index 3ee304f..295f6cf 100644
+index 3ee304f..74a6ca7 100644
 --- a/game/scene_channel.go
 +++ b/game/scene_channel.go
 @@ -27,18 +27,25 @@ type ChannelInfo struct {
@@ -5040,7 +5211,7 @@ index 3ee304f..295f6cf 100644
  	// 天气更新 按小时更新
  	if weather := c.game.worldTask.Weather(); weather != c.weatherType {
  		c.weatherType = weather
-@@ -182,12 +196,18 @@ func (c *ChannelInfo) channelTick() {
+@@ -182,12 +196,19 @@ func (c *ChannelInfo) channelTick() {
  }
  
  func (c *ChannelInfo) addPlayer(scenePlayer *ScenePlayer) bool {
@@ -5056,12 +5227,13 @@ index 3ee304f..295f6cf 100644
 +	// The scene loop also replaces a new Player with the same UID.
 +	if old := list[scenePlayer.UserId]; old != nil && old != scenePlayer {
 +		c.cancelPlayerCampFires(old)
++		delete(c.chaiInfoMap, old.UserId)
 +	}
 +	list[scenePlayer.UserId] = scenePlayer
  	// 通知包
  	c.SceneDataNotice(scenePlayer)
  	c.serverSceneSync(&ServerSceneSyncCtx{
-@@ -195,16 +215,31 @@ func (c *ChannelInfo) addPlayer(scenePlayer *ScenePlayer) bool {
+@@ -195,16 +216,31 @@ func (c *ChannelInfo) addPlayer(scenePlayer *ScenePlayer) bool {
  		ActionType:  proto.SceneActionType_SceneActionType_ENTER,
  	})
  
@@ -5097,7 +5269,7 @@ index 3ee304f..295f6cf 100644
  	c.serverSceneSync(&ServerSceneSyncCtx{
  		ScenePlayer: scenePlayer,
  		ActionType:  proto.SceneActionType_SceneActionType_LEAVE,
-@@ -216,7 +251,6 @@ func (c *ChannelInfo) delPlayer(scenePlayer *ScenePlayer) {
+@@ -216,7 +252,6 @@ func (c *ChannelInfo) delPlayer(scenePlayer *ScenePlayer) {
  	if _, ok := c.chaiInfoMap[scenePlayer.UserId]; ok { // 移除交互
  		delete(c.chaiInfoMap, scenePlayer.UserId)
  	}
@@ -5105,7 +5277,7 @@ index 3ee304f..295f6cf 100644
  }
  
  // 通知客户端场景信息
-@@ -278,7 +312,14 @@ func (c *ChannelInfo) serverSceneSync(ctx *ServerSceneSyncCtx) {
+@@ -278,7 +313,14 @@ func (c *ChannelInfo) serverSceneSync(ctx *ServerSceneSyncCtx) {
  		proto.SceneActionType_SceneActionType_UPDATE_TEAM,       /*更新队伍*/
  		proto.SceneActionType_SceneActionType_UPDATE_APPEARANCE: /*更新外观*/
  		serverData.Player = &proto.ScenePlayer{
@@ -5121,7 +5293,61 @@ index 3ee304f..295f6cf 100644
  		}
  	case proto.SceneActionType_SceneActionType_UPDATE_NICKNAME: // 更新昵称
  		basic, ok := db.GetGameBasic(ctx.ScenePlayer.UserId)
-@@ -435,6 +476,17 @@ type ActionSyncCtx struct {
+@@ -365,14 +407,13 @@ func (c *ChannelInfo) SceneGardenFurnitureUpdate(ctx *SceneGardenFurnitureCtx) {
+ 				ctx.ScenePlayer.Player,
+ 				c.ChannelId, v.FurnitureId, false)
+ 		}
+-		mapLen := len(ctx.FurnitureInfos)
+-		i := 1
+ 		for _, v := range ctx.FurnitureInfos {
+ 			c.sceneGardenData.AddFurniture(
+ 				ctx.ScenePlayer.Player,
+-				c.ChannelId, v, mapLen == i)
+-			i++
++				c.ChannelId, v, false)
+ 		}
++		// An empty scheme is still a replacement and must persist removals.
++		c.sceneGardenData.Save()
+ 		c.GardenFurnitureBatchUpdateNotice(ctx.ScenePlayer)
+ 	} else if ctx.FurnitureInfo != nil { // 添加家具
+ 		c.sceneGardenData.AddFurniture(
+@@ -400,34 +441,12 @@ func (c *ChannelInfo) GardenFurnitureBatchUpdateNotice(player *ScenePlayer) {
+ 	notice := &proto.GardenFurnitureBatchUpdateNotice{
+ 		Status:            proto.StatusCode_StatusCode_OK,
+ 		PlayerId:          player.UserId,
+-		FurniturePointNum: 0,
++		FurniturePointNum: c.sceneGardenData.FurniturePoints(),
+ 		NewFurnitureList:  c.sceneGardenData.NewFurnitureList(),
+ 	}
+ 	c.sendAllPlayer(0, notice)
+ }
+ 
+-// 交互上下文
+-type ChairSyncCtx struct {
+-	SyncMsg  pb.Message
+-	PlayerId uint32
+-	ChairId  int64
+-	SeatId   int32
+-	IsSit    bool
+-}
+-
+-func (c *ChannelInfo) SceneChairSync(ctx *ChairSyncCtx) {
+-	defer c.sendAllPlayer(0, ctx.SyncMsg)
+-	if ctx.IsSit { // 坐？
+-		c.chaiInfoMap[ctx.PlayerId] = &proto.ChairInfo{
+-			ChairId:  ctx.ChairId,
+-			SeatId:   ctx.SeatId,
+-			PlayerId: ctx.PlayerId,
+-		}
+-	} else {
+-		delete(c.chaiInfoMap, ctx.PlayerId)
+-	}
+-}
+-
+ // action同步上下文
+ type ActionSyncCtx struct {
+ 	ScenePlayer *ScenePlayer
+@@ -435,6 +454,17 @@ type ActionSyncCtx struct {
  }
  
  func (c *ChannelInfo) SendActionNotice(ctx *ActionSyncCtx) {
@@ -5139,7 +5365,7 @@ index 3ee304f..295f6cf 100644
  	notice := &proto.SendActionNotice{
  		Status:            proto.StatusCode_StatusCode_OK,
  		ActionId:          ctx.ActionId,
-@@ -501,6 +553,7 @@ func (c *ChannelInfo) GetPbSceneData(scenePlayer *ScenePlayer) (info *proto.Scen
+@@ -501,6 +531,7 @@ func (c *ChannelInfo) GetPbSceneData(scenePlayer *ScenePlayer) (info *proto.Scen
  		MoonSpots:        make([]*proto.MoonSpotData, 0),
  		RoomDecorList:    make([]*proto.RoomDecorData, 0),
  	}
@@ -5147,7 +5373,7 @@ index 3ee304f..295f6cf 100644
  	// 添加资源点
  	for _, gather := range scenePlayer.GetSceneModel().GetSceneInfo(c.SceneInfo.SceneId).GetGatherLimits() {
  		alg.AddList(&info.GatherLimits, gather.GatherLimit())
-@@ -559,7 +612,7 @@ func (c *ChannelInfo) GetPbScenePlayer(scenePlayer *ScenePlayer) (info *proto.Sc
+@@ -559,7 +590,7 @@ func (c *ChannelInfo) GetPbScenePlayer(scenePlayer *ScenePlayer) (info *proto.Sc
  		MusicalItemInstanceId: 0,                 // ok
  		AbyssRank:             0,
  		PlayingMusicNote:      nil, // ok
@@ -7551,3 +7777,1502 @@ new file mode 100644
 +	}
 +	return nil, nil
 +}
+diff --git a/game/model/garden.go b/game/model/garden.go
+index ef709cc..2b2e80a 100644
+--- a/game/model/garden.go
++++ b/game/model/garden.go
+@@ -2,9 +2,11 @@ package model
+ 
+ import (
+ 	"fmt"
+-	"github.com/bytedance/sonic"
++	"sort"
+ 	"time"
+ 
++	"github.com/bytedance/sonic"
++
+ 	"gucooing/lolo/db"
+ 	"gucooing/lolo/gdconf"
+ 	"gucooing/lolo/pkg/alg"
+@@ -46,6 +48,9 @@ func (s *GardenModel) Schemes() map[uint32]string {
+ }
+ 
+ func (s *GardenModel) GetGardenSchemeInfo(schemeId uint32) *GardenSchemeInfo {
++	if schemeId >= gdconf.GetConstant().GardenSchemeNum {
++		return nil
++	}
+ 	list := s.GetSchemeMap()
+ 	info, ok := list[schemeId]
+ 	if !ok {
+@@ -58,21 +63,49 @@ func (s *GardenModel) GetGardenSchemeInfo(schemeId uint32) *GardenSchemeInfo {
+ }
+ 
+ func (s *GardenSchemeInfo) FurnitureItemId() []uint32 {
+-	furnitureItemId := make([]uint32, len(s.FurnitureInfoMap))
+-	for _, v := range s.FurnitureInfoMap {
+-		alg.AddLists(&furnitureItemId, v.FurnitureItemId)
++	ids := make([]uint32, 0)
++	for _, info := range s.FurnitureDetailsInfos() {
++		// Repeated item IDs represent multiple placed copies of the same item.
++		ids = append(ids, info.FurnitureItemId)
+ 	}
+-	return furnitureItemId
++	return ids
+ }
+ 
+ func (s *GardenSchemeInfo) FurnitureDetailsInfos() []*proto.FurnitureDetailsInfo {
+-	list := make([]*proto.FurnitureDetailsInfo, len(s.FurnitureInfoMap))
++	list := make([]*proto.FurnitureDetailsInfo, 0)
++	if s == nil {
++		return list
++	}
+ 	for _, v := range s.FurnitureInfoMap {
+-		alg.AddList(&list, v.FurnitureDetailsInfo())
++		if v != nil {
++			list = append(list, v.FurnitureDetailsInfo())
++		}
+ 	}
++	sort.Slice(list, func(i, j int) bool { return list[i].FurnitureId < list[j].FurnitureId })
+ 	return list
+ }
+ 
++// SaveFurniture keeps a detached snapshot, including each position and rotation.
++// Editing a placed item or applying the scheme must not edit the saved scheme.
++func (s *GardenSchemeInfo) SaveFurniture(furniture map[int64]*FurnitureDetailsInfo) {
++	s.FurnitureInfoMap = make(map[int64]*FurnitureDetailsInfo, len(furniture))
++	for id, info := range furniture {
++		if info == nil {
++			continue
++		}
++		copy := *info
++		if info.Pos != nil {
++			pos := *info.Pos
++			copy.Pos = &pos
++		}
++		if info.Rotation != nil {
++			rotation := *info.Rotation
++			copy.Rotation = &rotation
++		}
++		s.FurnitureInfoMap[id] = &copy
++	}
++}
++
+ const (
+ 	ChannelTypePublic = iota
+ 	ChannelTypePrivate
+@@ -177,10 +210,16 @@ type Vector3 struct {
+ }
+ 
+ func (v *Vector3) Vector3() *proto.Vector3 {
++	if v == nil {
++		return &proto.Vector3{}
++	}
+ 	return &proto.Vector3{X: v.X, Y: v.Y, Z: v.Z}
+ }
+ 
+ func ToVector3(v *proto.Vector3) *Vector3 {
++	if v == nil {
++		return &Vector3{}
++	}
+ 	return &Vector3{X: v.X, Y: v.Y, Z: v.Z}
+ }
+ 
+@@ -279,10 +318,13 @@ func (s *SceneGardenData) SceneGardenData() *proto.SceneGardenData {
+ 		GardenName:                    s.GardenName,
+ 		FurniturePlayerMap:            make(map[int64]uint32),
+ 		OtherPlayerFurnitureInfoMap:   make(map[int64]*proto.SceneGardenOtherPlayerData), // 客人家具
+-		FurnitureCurrentPointNum:      0,
++		FurnitureCurrentPointNum:      s.FurniturePoints(),
+ 		PlayerHandingFurnitureInfoMap: make(map[int64]*proto.SceneGardenOtherPlayerData),
+ 	}
+ 	for _, v := range s.GardenFurnitureInfoMap {
++		if v == nil {
++			continue
++		}
+ 		info.GardenFurnitureInfoMap[v.FurnitureId] = v.FurnitureDetailsInfo()
+ 	}
+ 	for k, v := range s.OtherPlayerFurnitureInfoMap {
+@@ -302,15 +344,34 @@ func (s *SceneGardenData) NewFurnitureList() []*proto.FurnitureDetailsInfo {
+ 	return list
+ }
+ 
++// FurniturePoints is the configured placement load, not the number of items.
++// Count each placed instance, and ignore unknown legacy items or invalid costs.
++func (s *SceneGardenData) FurniturePoints() uint32 {
++	var total uint64
++	for _, item := range s.GardenFurnitureInfoMap {
++		if item == nil {
++			continue
++		}
++		conf := gdconf.GetHomeItemByItemID(item.FurnitureItemId)
++		if conf != nil && conf.HomeItemPointNum > 0 {
++			total += uint64(conf.HomeItemPointNum)
++		}
++	}
++	if total > uint64(^uint32(0)) {
++		return ^uint32(0)
++	}
++	return uint32(total)
++}
++
+ func (s *SceneGardenData) GardenBaseInfo() *proto.GardenBaseInfo {
+ 	info := &proto.GardenBaseInfo{
+ 		LikesNum:           s.LikesNum,
+ 		AccessNum:          s.AccessPlayerNum,
+-		FurnitureNum:       0, // 家具数量
++		FurnitureNum:       s.FurniturePoints(),
+ 		FurnitureLimitNum:  gdconf.GetConstant().FurnitureLimitNum,
+ 		IsOpen:             s.IsOpen,
+ 		Password:           s.Password,
+-		PasswordExpireTime: 0,
++		PasswordExpireTime: s.PasswordExpireTime,
+ 	}
+ 	return info
+ }
+diff --git a/game/player_garden.go b/game/player_garden.go
+index abf4412..464a8bb 100644
+--- a/game/player_garden.go
++++ b/game/player_garden.go
+@@ -1,8 +1,6 @@
+ package game
+ 
+ import (
+-	"maps"
+-
+ 	"gucooing/lolo/game/model"
+ 	"gucooing/lolo/pkg/alg"
+ 	"gucooing/lolo/pkg/log"
+@@ -48,11 +46,16 @@ func (g *Game) GardenFurnitureScheme(s *model.Player, msg *alg.GameMsg) {
+ func (g *Game) GardenSchemeFurnitureList(s *model.Player, msg *alg.GameMsg) {
+ 	req := msg.Body.(*proto.GardenSchemeFurnitureListReq)
+ 	rsp := &proto.GardenSchemeFurnitureListRsp{
+-		Status:          proto.StatusCode_StatusCode_OK,
+-		SchemeId:        req.SchemeId,
+-		FurnitureItemId: s.GetGardenModel().GetGardenSchemeInfo(req.SchemeId).FurnitureItemId(),
++		Status:   proto.StatusCode_StatusCode_OK,
++		SchemeId: req.SchemeId,
+ 	}
+ 	defer g.send(s, msg.PacketId, rsp)
++	scheme := s.GetGardenModel().GetGardenSchemeInfo(req.SchemeId)
++	if scheme == nil {
++		rsp.Status = proto.StatusCode_StatusCode_BAD_REQ
++		return
++	}
++	rsp.FurnitureItemId = scheme.FurnitureItemId()
+ }
+ 
+ func (g *Game) GardenFurnitureSave(s *model.Player, msg *alg.GameMsg) {
+@@ -62,11 +65,17 @@ func (g *Game) GardenFurnitureSave(s *model.Player, msg *alg.GameMsg) {
+ 		SchemeId: req.SchemeId,
+ 	}
+ 	defer g.send(s, msg.PacketId, rsp)
+-	curGarden := model.GetSceneGardenData(s.UserId, 9999)
+ 	schema := s.GetGardenModel().GetGardenSchemeInfo(req.SchemeId)
+-	schema.FurnitureInfoMap = make(map[int64]*model.FurnitureDetailsInfo)
+-
+-	maps.Copy(schema.FurnitureInfoMap, curGarden.GardenFurnitureInfoMap)
++	if schema == nil {
++		rsp.Status = proto.StatusCode_StatusCode_BAD_REQ
++		return
++	}
++	curGarden := model.GetSceneGardenData(s.UserId, 9999)
++	if curGarden == nil {
++		rsp.Status = proto.StatusCode_StatusCode_BAD_REQ
++		return
++	}
++	schema.SaveFurniture(curGarden.GardenFurnitureInfoMap)
+ }
+ 
+ func (g *Game) GardenFurnitureRemoveAll(s *model.Player, msg *alg.GameMsg) {
+@@ -98,6 +107,10 @@ func (g *Game) GardenFurnitureSchemeSetName(s *model.Player, msg *alg.GameMsg) {
+ 	}
+ 	defer g.send(s, msg.PacketId, rsp)
+ 	schema := s.GetGardenModel().GetGardenSchemeInfo(req.SchemeId)
++	if schema == nil {
++		rsp.Status = proto.StatusCode_StatusCode_BAD_REQ
++		return
++	}
+ 	schema.SchemeName = req.Name
+ 	rsp.Name = schema.SchemeName
+ }
+@@ -117,6 +130,10 @@ func (g *Game) GardenFurnitureApplyScheme(s *model.Player, msg *alg.GameMsg) {
+ 		return
+ 	}
+ 	schema := s.GetGardenModel().GetGardenSchemeInfo(req.SchemeId)
++	if schema == nil || scenePlayer.channelInfo.ChannelId != s.UserId {
++		rsp.Status = proto.StatusCode_StatusCode_BAD_REQ
++		return
++	}
+ 	scenePlayer.channelInfo.gardenFurnitureChan <- &SceneGardenFurnitureCtx{
+ 		FurnitureInfos: schema.FurnitureDetailsInfos(),
+ 		AllUpdate:      true,
+diff --git a/game/player_world.go b/game/player_world.go
+index c420b44..335bb43 100644
+--- a/game/player_world.go
++++ b/game/player_world.go
+@@ -1,6 +1,7 @@
+ package game
+ 
+ import (
++	"gucooing/lolo/db"
+ 	"gucooing/lolo/game/model"
+ 	"gucooing/lolo/pkg/alg"
+ 	"gucooing/lolo/protocol/proto"
+@@ -13,4 +14,16 @@ func (g *Game) WorldLevelAchieveList(s *model.Player, msg *alg.GameMsg) {
+ 		UnlockWorldLevels: make([]uint32, 0),
+ 	}
+ 	defer g.send(s, msg.PacketId, rsp)
++	basic, ok := db.GetGameBasic(s.UserId)
++	if !ok {
++		rsp.Status = proto.StatusCode_StatusCode_BAD_REQ
++		return
++	}
++	progress, err := s.WorldLevelProgression(basic.Level)
++	if err != nil {
++		rsp.Status = proto.StatusCode_StatusCode_BAD_REQ
++		return
++	}
++	rsp.Achieves = progress.Achieves
++	rsp.UnlockWorldLevels = progress.UnlockWorldLevels
+ }
+diff --git a/game/model/world_progression.go b/game/model/world_progression.go
+new file mode 100644
+--- /dev/null
++++ b/game/model/world_progression.go
+@@ -0,0 +1,98 @@
++package model
++
++import (
++	"encoding/json"
++	"fmt"
++	"os"
++	"path/filepath"
++	"sort"
++
++	"gucooing/lolo/config"
++	"gucooing/lolo/gdconf"
++	"gucooing/lolo/protocol/proto"
++)
++
++// Level is not loaded by the existing gdconf foundation. Keep this small,
++// read-only domain adapter here instead of expanding the shared config loader.
++// Read per query so a configuration reload cannot leave stale rule IDs cached.
++func worldLevelRules() (map[uint32]bool, []uint32, error) {
++	var table struct {
++		WorldLevel struct {
++			Datas []struct {
++				Level          uint32
++				WorldLevelInfo []struct{ AchieveID uint32 }
++			}
++		}
++	}
++	raw, err := os.ReadFile(filepath.Join(config.GetResources().GetResourcePath(), "Excel", "Level.json"))
++	if err != nil {
++		return nil, nil, err
++	}
++	if err = json.Unmarshal(raw, &table); err != nil {
++		return nil, nil, err
++	}
++	if len(table.WorldLevel.Datas) == 0 {
++		return nil, nil, fmt.Errorf("missing world level rules")
++	}
++	ids := make(map[uint32]bool)
++	levels := make([]uint32, 0)
++	for _, row := range table.WorldLevel.Datas {
++		if row.Level > 0 {
++			levels = append(levels, row.Level)
++		}
++		for _, condition := range row.WorldLevelInfo {
++			if condition.AchieveID > 0 {
++				ids[condition.AchieveID] = true
++			}
++		}
++	}
++	sort.Slice(levels, func(i, j int) bool { return levels[i] < levels[j] })
++	return ids, levels, nil
++}
++
++// WorldLevelProgression projects local state without granting unlocks/rewards.
++// Capture 1524 establishes capped counters; Level.json selects active rules
++// (Achieve.json also retains obsolete world-level prerequisites).
++func (s *Player) WorldLevelProgression(playerLevel uint32) (*proto.WorldLevelAchieveListRsp, error) {
++	ids, levels, err := worldLevelRules()
++	if err != nil {
++		return nil, err
++	}
++	result := &proto.WorldLevelAchieveListRsp{Status: proto.StatusCode_StatusCode_OK, Achieves: make([]*proto.Achieve, 0), UnlockWorldLevels: make([]uint32, 0)}
++	for id := range ids {
++		c := gdconf.GetAchieveConfigure(id)
++		if c == nil || proto.EFunctionOfAchievement(c.NewFunctionOfAchievement) != proto.EFunctionOfAchievement_EFunctionOfAchievement_WorldLevelQuest {
++			return nil, fmt.Errorf("missing world level condition %d", id)
++		}
++		var count uint32
++		switch proto.EAchieveCondition(c.NewAchieveCondition) {
++		case proto.EAchieveCondition_EAchieveCondition_PlayerLv:
++			count = playerLevel
++		case proto.EAchieveCondition_EAchieveCondition_DungeonPass:
++			// LastFinishTime is elapsed time from END, not proof of a successful pass.
++			// Require the stronger persisted completion bit; entering/ending isn't enough.
++			if s != nil && s.Dungeon != nil && len(c.Param) == 1 && c.Param[0] > 0 {
++				if d := s.Dungeon.DungeonMap[uint32(c.Param[0])]; d != nil && d.AllTaskFinished {
++					count = 1
++				}
++			}
++		}
++		if c.CountParam <= 0 {
++			count = 0
++		} else if count > uint32(c.CountParam) {
++			count = uint32(c.CountParam)
++		}
++		result.Achieves = append(result.Achieves, &proto.Achieve{AchieveId: id, Count: uint64(count)})
++	}
++	sort.Slice(result.Achieves, func(i, j int) bool { return result.Achieves[i].AchieveId < result.Achieves[j].AchieveId })
++	// Scene.WorldLevel lacks historical maximum state. Report only the levels
++	// evidenced by the current save; never infer unlocks from satisfied conditions.
++	if s != nil && s.Scene != nil {
++		for _, level := range levels {
++			if level <= s.Scene.WorldLevel {
++				result.UnlockWorldLevels = append(result.UnlockWorldLevels, level)
++			}
++		}
++	}
++	return result, nil
++}
+diff --git a/game/player_pet.go b/game/player_pet.go
+index 6fe65f8..49082e8 100644
+--- a/game/player_pet.go
++++ b/game/player_pet.go
+@@ -4,6 +4,7 @@ import (
+ 	"gucooing/lolo/game/model"
+ 	"gucooing/lolo/pkg/alg"
+ 	"gucooing/lolo/protocol/proto"
++	"sort"
+ )
+ 
+ func (g *Game) GetPetReq(s *model.Player, msg *alg.GameMsg) {
+@@ -15,12 +16,19 @@ func (g *Game) GetPetReq(s *model.Player, msg *alg.GameMsg) {
+ 		EndIndex: 0,
+ 	}
+ 	defer g.send(s, msg.PacketId, rsp)
+-	petMap := s.Item.GetItemPetInfoMap()
+-	for _, pet := range petMap {
+-		alg.AddLists(&rsp.Pets, pet.GetPbPetInstance())
++	petMap := s.GetItemModel().GetItemPetInfoMap()
++	ids := make([]uint32, 0, len(petMap))
++	for id, pet := range petMap {
++		if pet != nil && pet.ItemBaseInfo != nil {
++			ids = append(ids, id)
++		}
+ 	}
+-	rsp.TotalNum = uint32(len(petMap))
+-	rsp.EndIndex = uint32(len(petMap))
++	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
++	for _, id := range ids {
++		rsp.Pets = append(rsp.Pets, petMap[id].GetPbPetInstance())
++	}
++	rsp.TotalNum = uint32(len(rsp.Pets))
++	rsp.EndIndex = rsp.TotalNum
+ }
+ 
+ func (g *Game) ChangePet(s *model.Player, msg *alg.GameMsg) {
+diff --git a/gdconf/excel.HomeItem.go b/gdconf/excel.HomeItem.go
+index 438348d..3f159be 100644
+--- a/gdconf/excel.HomeItem.go
++++ b/gdconf/excel.HomeItem.go
+@@ -3,20 +3,22 @@ package gdconf
+ import "gucooing/lolo/protocol/excel"
+ 
+ type HomeItem struct {
+-	all           *excel.AllHomeItemDatas
+-	HomeItemMap   map[uint32]*excel.HomeItemConfigure
+-	HomeThemeMap  map[uint32]*excel.HomeThemeConfigure
+-	MusicaItemMap map[uint32]*excel.MusicaItemConfigure
+-	RoomDecorMap  map[uint32]*excel.RoomDecorConfigure
++	all              *excel.AllHomeItemDatas
++	HomeItemByItemID map[uint32]*excel.HomeItemConfigure
++	HomeItemMap      map[uint32]*excel.HomeItemConfigure
++	HomeThemeMap     map[uint32]*excel.HomeThemeConfigure
++	MusicaItemMap    map[uint32]*excel.MusicaItemConfigure
++	RoomDecorMap     map[uint32]*excel.RoomDecorConfigure
+ }
+ 
+ func (g *GameConfig) loadHomeItem() {
+ 	info := &HomeItem{
+-		all:           new(excel.AllHomeItemDatas),
+-		HomeItemMap:   make(map[uint32]*excel.HomeItemConfigure),
+-		HomeThemeMap:  make(map[uint32]*excel.HomeThemeConfigure),
+-		MusicaItemMap: make(map[uint32]*excel.MusicaItemConfigure),
+-		RoomDecorMap:  make(map[uint32]*excel.RoomDecorConfigure),
++		all:              new(excel.AllHomeItemDatas),
++		HomeItemByItemID: make(map[uint32]*excel.HomeItemConfigure),
++		HomeItemMap:      make(map[uint32]*excel.HomeItemConfigure),
++		HomeThemeMap:     make(map[uint32]*excel.HomeThemeConfigure),
++		MusicaItemMap:    make(map[uint32]*excel.MusicaItemConfigure),
++		RoomDecorMap:     make(map[uint32]*excel.RoomDecorConfigure),
+ 	}
+ 	g.Excel.HomeItem = info
+ 	name := "HomeItem.json"
+@@ -24,6 +26,7 @@ func (g *GameConfig) loadHomeItem() {
+ 
+ 	for _, v := range info.all.GetHomeItem().GetDatas() {
+ 		info.HomeItemMap[uint32(v.GetID())] = v
++		info.HomeItemByItemID[uint32(v.GetItemID())] = v
+ 	}
+ 
+ 	for _, v := range info.all.GetHomeTheme().GetDatas() {
+@@ -39,6 +42,10 @@ func (g *GameConfig) loadHomeItem() {
+ 	}
+ }
+ 
++func GetHomeItemByItemID(itemID uint32) *excel.HomeItemConfigure {
++	return cc.Excel.HomeItem.HomeItemByItemID[itemID]
++}
++
+ func GetHomeItemConfigure(id uint32) *excel.HomeItemConfigure {
+ 	return cc.Excel.HomeItem.HomeItemMap[id]
+ }
+diff --git a/game/scene_chair.go b/game/scene_chair.go
+new file mode 100644
+--- /dev/null
++++ b/game/scene_chair.go
+@@ -0,0 +1,87 @@
++package game
++
++import (
++	pb "google.golang.org/protobuf/proto"
++	"gucooing/lolo/game/model"
++	"gucooing/lolo/protocol/proto"
++)
++
++// Chair requests are committed by the channel loop before a correlated reply.
++type ChairSyncCtx struct {
++	Player   *ScenePlayer
++	PacketID uint32
++	SyncMsg  pb.Message
++	PlayerId uint32
++	ChairId  int64
++	SeatId   int32
++	IsSit    bool
++}
++
++func (g *Game) queueChair(p *model.Player, packetID uint32, chair int64, seat int32, sit bool, rsp pb.Message) {
++	sp := g.getWordInfo().getScenePlayer(p)
++	if sp == nil || sp.channelInfo == nil {
++		setChairStatus(rsp, proto.StatusCode_StatusCode_PLAYER_NOT_IN_CHANNEL)
++		g.send(p, packetID, rsp)
++		return
++	}
++	c := sp.channelInfo
++	ctx := &ChairSyncCtx{Player: sp, PacketID: packetID, SyncMsg: rsp, PlayerId: p.UserId, ChairId: chair, SeatId: seat, IsSit: sit}
++	select {
++	case <-c.doneChan:
++		setChairStatus(rsp, proto.StatusCode_StatusCode_PLAYER_NOT_IN_CHANNEL)
++		g.send(p, packetID, rsp)
++	case c.chairSyncChan <- ctx:
++	}
++}
++
++func setChairStatus(msg pb.Message, status proto.StatusCode) {
++	switch rsp := msg.(type) {
++	case *proto.SceneSitChairRsp:
++		rsp.Status = status
++	case *proto.SceneSitVehicleRsp:
++		rsp.Status = status
++	}
++}
++
++func (c *ChannelInfo) SceneChairSync(ctx *ChairSyncCtx) {
++	if ctx == nil || ctx.Player == nil || ctx.SyncMsg == nil {
++		return
++	}
++	reject := func(status proto.StatusCode) {
++		setChairStatus(ctx.SyncMsg, status)
++		c.sendPlayer(ctx.Player, ctx.PacketID, ctx.SyncMsg)
++	}
++	if !c.actionMember(ctx.Player) {
++		reject(proto.StatusCode_StatusCode_PLAYER_NOT_IN_CHANNEL)
++		return
++	}
++	if ctx.IsSit {
++		if ctx.ChairId == 0 || ctx.SeatId < 0 {
++			reject(proto.StatusCode_StatusCode_BAD_REQ)
++			return
++		}
++		for uid, seat := range c.chaiInfoMap {
++			if uid != ctx.PlayerId && seat != nil && seat.ChairId == ctx.ChairId && seat.SeatId == ctx.SeatId {
++				reject(proto.StatusCode_StatusCode_BAD_REQ)
++				return
++			}
++		}
++		if c.chaiInfoMap == nil {
++			c.chaiInfoMap = make(map[uint32]*proto.ChairInfo)
++		}
++		c.chaiInfoMap[ctx.PlayerId] = &proto.ChairInfo{PlayerId: ctx.PlayerId, ChairId: ctx.ChairId, SeatId: ctx.SeatId}
++	} else {
++		if old := c.chaiInfoMap[ctx.PlayerId]; old != nil && (old.ChairId != ctx.ChairId || old.SeatId != ctx.SeatId) {
++			reject(proto.StatusCode_StatusCode_BAD_REQ)
++			return
++		}
++		delete(c.chaiInfoMap, ctx.PlayerId)
++	}
++	c.sendPlayer(ctx.Player, ctx.PacketID, ctx.SyncMsg)
++	// The actor already receives the correlated response; observers get packet 0.
++	for _, p := range c.getAllPlayer() {
++		if p != ctx.Player && !p.NetFreeze {
++			c.sendPlayer(p, 0, ctx.SyncMsg)
++		}
++	}
++}
+diff --git a/db/db.go b/db/db.go
+index 5b4db88..1519ca4 100644
+--- a/db/db.go
++++ b/db/db.go
+@@ -98,6 +98,7 @@ func NewDB(option *Option) error {
+ 		&OFChatPrivateMsg{},
+ 		&OFGachaRecord{},
+ 		&OFHome{},
++		&OFMailDelivery{},
+ 	)
+ 
+ 	if time.Now().Sub(time1) >= 2*time.Second {
+diff --git a/db/of_mail.go b/db/of_mail.go
+new file mode 100644
+--- /dev/null
++++ b/db/of_mail.go
+@@ -0,0 +1,41 @@
++package db
++
++import (
++	"errors"
++	"gorm.io/gorm/clause"
++	"time"
++)
++
++// OFMailDelivery is an immutable durable outbox. request_id is the operator's
++// idempotency key; player snapshots retain consumed IDs even after deletion.
++type OFMailDelivery struct {
++	ID        uint32    `gorm:"primaryKey;autoIncrement"`
++	CreatedAt time.Time `gorm:"autoCreateTime"`
++	RequestID string    `gorm:"size:128;uniqueIndex;not null"`
++	UserID    uint32    `gorm:"index;not null"`
++	Payload   []byte
++}
++
++func EnqueueMail(requestID string, userID uint32, payload []byte) (*OFMailDelivery, error) {
++	if requestID == "" || userID == 0 {
++		return nil, errors.New("missing delivery identity")
++	}
++	row := &OFMailDelivery{RequestID: requestID, UserID: userID, Payload: payload}
++	if err := db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "request_id"}}, DoNothing: true}).Create(row).Error; err != nil {
++		return nil, err
++	}
++	existing := new(OFMailDelivery)
++	if err := db.Where("request_id = ?", requestID).First(existing).Error; err != nil {
++		return nil, err
++	}
++	// Reject accidental key reuse instead of silently sending different content.
++	if existing.UserID != userID || string(existing.Payload) != string(payload) {
++		return nil, errors.New("request_id already used for different mail")
++	}
++	return existing, nil
++}
++func MailDeliveries(userID uint32, afterID uint32) ([]*OFMailDelivery, error) {
++	rows := make([]*OFMailDelivery, 0)
++	err := db.Where("user_id = ? AND id > ?", userID, afterID).Order("id ASC").Limit(100).Find(&rows).Error
++	return rows, err
++}
+diff --git a/game/model/mail.go b/game/model/mail.go
+index a4b0707..7f42443 100644
+--- a/game/model/mail.go
++++ b/game/model/mail.go
+@@ -1,29 +1,147 @@
+ package model
+ 
+-import "gucooing/lolo/protocol/proto"
++import (
++	"errors"
++	"math"
++	"sort"
++	"time"
++	"unicode/utf8"
+ 
+-var (
+-	TestMails = map[uint32]*proto.MailBriefData{
+-		1: {
+-			MailId:      1,
+-			ModelId:     0,
+-			MailState:   0,
+-			Sender:      "Lolo",
+-			SendTime:    1767834987,
+-			ContentType: proto.MailContentType_MailContentType_TEXT,
+-			Title:       "测试邮件标题",
+-			Content:     "亲爱的队长：\n\n感谢您在《开放空间》维护期间的耐心等待！\n这是本次维护更新的补偿【星石*700、自选招募券*1、限定券*10、映像[早上好]*1、映像[小小诗歌]*1、小型体力药剂*5、小型精力药水*5】，请及时领取。祝队长游戏愉快~\n\n【领取范围】4月20日23:59(UTC+8)前注册并登陆的队长可在邮箱领取。\n\n《开放空间》运营团队\n2025年4月17日\n",
+-			OverdueDay:  30,
+-			Reward:      make([]*proto.ItemDetail, 0),
+-			Items:       make([]*proto.BaseItem, 0),
+-			//Items: []*proto.BaseItem{
+-			//	{
+-			//		ItemId: 101001,
+-			//		Num:    1,
+-			//	},
+-			//},
+-			IsQuestionnaire: false,
+-			CollectStatus:   false,
+-		},
+-	}
++	pb "google.golang.org/protobuf/proto"
++	"gucooing/lolo/gdconf"
++	"gucooing/lolo/protocol/proto"
+ )
++
++type MailModel struct {
++	LastDeliveryID uint32                          `json:"lastDeliveryId,omitempty"`
++	Mails          map[uint32]*proto.MailBriefData `json:"mails,omitempty"`
++}
++
++func (s *Player) GetMailModel() *MailModel {
++	if s.Mail == nil {
++		s.Mail = &MailModel{}
++	}
++	if s.Mail.Mails == nil {
++		s.Mail.Mails = make(map[uint32]*proto.MailBriefData)
++	}
++	return s.Mail
++}
++func ValidateMail(m *proto.MailBriefData) error {
++	if m == nil || len(m.Title) == 0 || len(m.Title) > 300 || len(m.Sender) == 0 || len(m.Sender) > 100 || len(m.Content) > 16000 || !utf8.ValidString(m.Title) || !utf8.ValidString(m.Content) || !utf8.ValidString(m.Sender) || m.OverdueDay == 0 || m.OverdueDay > 365 || len(m.Items) > 100 {
++		return errors.New("invalid mail content or expiry")
++	}
++	totals := map[uint32]int64{}
++	for _, item := range m.Items {
++		if item == nil || item.Num <= 0 || item.Num > 1000000000 || !MailRewardSupported(item.ItemId) {
++			return errors.New("unsupported mail reward")
++		}
++		totals[item.ItemId] += item.Num
++		if totals[item.ItemId] > 1000000000 {
++			return errors.New("mail reward limit exceeded")
++		}
++	}
++	return nil
++}
++
++// Limit rewards to inventory counters: no level changes, unlocks or equipment
++// generation until those systems expose a transactional reward API.
++func MailRewardSupported(id uint32) bool {
++	c := gdconf.GetItemConfigure(id)
++	if c == nil {
++		return false
++	}
++	switch proto.EBagItemTag(c.NewBagItemTag) {
++	case proto.EBagItemTag_EBagItemTag_Currency, proto.EBagItemTag_EBagItemTag_Material, proto.EBagItemTag_EBagItemTag_Item, proto.EBagItemTag_EBagItemTag_Food, proto.EBagItemTag_EBagItemTag_Gift, proto.EBagItemTag_EBagItemTag_Fragment, proto.EBagItemTag_EBagItemTag_ExpBook, proto.EBagItemTag_EBagItemTag_StrengthStone, proto.EBagItemTag_EBagItemTag_DyeStuff, proto.EBagItemTag_EBagItemTag_Furniture, proto.EBagItemTag_EBagItemTag_Baitbox, proto.EBagItemTag_EBagItemTag_Recipe:
++		return true
++	}
++	return false
++}
++func MailExpired(m *proto.MailBriefData, now int64) bool {
++	return m == nil || now >= m.SendTime+int64(m.OverdueDay)*86400
++}
++func (m *MailModel) List(now int64) []*proto.MailBriefData {
++	out := make([]*proto.MailBriefData, 0)
++	for _, mail := range m.Mails {
++		if !MailExpired(mail, now) {
++			out = append(out, pb.Clone(mail).(*proto.MailBriefData))
++		}
++	}
++	sort.Slice(out, func(i, j int) bool { return out[i].MailId > out[j].MailId })
++	return out
++}
++
++// OperateMail changes only mailbox and stackable inventory. Caller MUST flush
++// the entire player snapshot before acknowledging; rollback both on failure.
++func (s *Player) OperateMail(req *proto.OperateMailsReq, now time.Time) (*proto.OperateMailsRsp, error) {
++	box := s.GetMailModel()
++	rsp := &proto.OperateMailsRsp{OperateType: req.OperateType}
++	single := box.Mails[req.MailId]
++	switch req.OperateType {
++	case proto.MailOperateType_MailOperateType_READ, proto.MailOperateType_MailOperateType_CLAIM, proto.MailOperateType_MailOperateType_COLLECT:
++		if MailExpired(single, now.Unix()) {
++			return nil, errors.New("mail missing or expired")
++		}
++	case proto.MailOperateType_MailOperateType_CLAIM_ALL, proto.MailOperateType_MailOperateType_DELETE_ALL_READED:
++	default:
++		return nil, errors.New("unknown mail operation")
++	}
++	selected := []*proto.MailBriefData{single}
++	if req.OperateType == proto.MailOperateType_MailOperateType_CLAIM_ALL || req.OperateType == proto.MailOperateType_MailOperateType_DELETE_ALL_READED {
++		selected = box.List(now.Unix())
++	}
++	// Validate every reward and overflow before touching any state.
++	totals := map[uint32]int64{}
++	if req.OperateType == proto.MailOperateType_MailOperateType_CLAIM || req.OperateType == proto.MailOperateType_MailOperateType_CLAIM_ALL {
++		for _, m := range selected {
++			if m.MailState == proto.MailState_MailState_CLAIMED {
++				continue
++			}
++			if err := ValidateMail(m); err != nil {
++				return nil, err
++			}
++			for _, it := range m.Items {
++				if it.Num > math.MaxInt64-totals[it.ItemId] {
++					return nil, errors.New("reward overflow")
++				}
++				totals[it.ItemId] += it.Num
++			}
++		}
++		for id, num := range totals {
++			old := s.GetItemModel().GetItemBaseInfo(id)
++			if old != nil && (old.Num < 0 || old.Num > math.MaxInt64-num) {
++				return nil, errors.New("inventory overflow")
++			}
++		}
++	}
++	for _, view := range selected {
++		m := box.Mails[view.MailId]
++		switch req.OperateType {
++		case proto.MailOperateType_MailOperateType_READ:
++			if m.MailState == proto.MailState_MailState_UNREAD {
++				m.MailState = proto.MailState_MailState_READED
++				if len(m.Items) > 0 {
++					m.MailState = proto.MailState_MailState_UNCLAIM
++				}
++			}
++		case proto.MailOperateType_MailOperateType_COLLECT:
++			m.CollectStatus = !m.CollectStatus
++			rsp.CollectStatus = m.CollectStatus
++		case proto.MailOperateType_MailOperateType_DELETE_ALL_READED:
++			if !m.CollectStatus && (m.MailState == proto.MailState_MailState_CLAIMED || (m.MailState == proto.MailState_MailState_READED && len(m.Items) == 0)) {
++				delete(box.Mails, m.MailId)
++				rsp.DeletedMailIds = append(rsp.DeletedMailIds, m.MailId)
++				continue
++			}
++		case proto.MailOperateType_MailOperateType_CLAIM, proto.MailOperateType_MailOperateType_CLAIM_ALL:
++			if m.MailState != proto.MailState_MailState_CLAIMED {
++				for _, it := range m.Items {
++					added := s.GetItemModel().AddItemBase(it.ItemId, it.Num)
++					rsp.ClaimResult = append(rsp.ClaimResult, (&AddItemCtx{EBagItemTag: added, Num: it.Num}).AddItemDetail())
++				}
++				m.MailState = proto.MailState_MailState_CLAIMED
++			}
++		}
++		rsp.Mails = append(rsp.Mails, pb.Clone(m).(*proto.MailBriefData))
++	}
++	return rsp, nil
++}
+diff --git a/game/player_mail.go b/game/player_mail.go
+index 90be2a4..6b5d771 100644
+--- a/game/player_mail.go
++++ b/game/player_mail.go
+@@ -1,29 +1,95 @@
+ package game
+ 
+ import (
++	pb "google.golang.org/protobuf/proto"
++	"gucooing/lolo/db"
+ 	"gucooing/lolo/game/model"
+ 	"gucooing/lolo/pkg/alg"
+ 	"gucooing/lolo/protocol/proto"
++	"time"
+ )
+ 
+-func (g *Game) GetMails(s *model.Player, msg *alg.GameMsg) {
+-	// req := msg.Body.(*proto.GetMailsReq)
+-	rsp := &proto.GetMailsRsp{
+-		Status: proto.StatusCode_StatusCode_OK,
+-		Mails:  make([]*proto.MailBriefData, 0),
++// SyncMailbox is called only on the game main loop (login, heartbeat or query).
++// Outbox remains immutable; cursor and inbox persist together in player blob.
++func (g *Game) SyncMailbox(s *model.Player, notify bool) error {
++	box := s.GetMailModel()
++	rows, err := db.MailDeliveries(s.UserId, box.LastDeliveryID)
++	if err != nil {
++		return err
++	}
++	if len(rows) == 0 {
++		return nil
++	}
++	old := s.Mail
++	next := &model.MailModel{LastDeliveryID: box.LastDeliveryID, Mails: make(map[uint32]*proto.MailBriefData)}
++	for id, m := range box.Mails {
++		next.Mails[id] = m
++	}
++	added := make([]*proto.MailBriefData, 0)
++	for _, row := range rows {
++		m := new(proto.MailBriefData)
++		if err := pb.Unmarshal(row.Payload, m); err != nil {
++			return err
++		}
++		m.MailId = row.ID
++		m.SendTime = row.CreatedAt.Unix()
++		next.LastDeliveryID = row.ID
++		if !model.MailExpired(m, time.Now().Unix()) {
++			next.Mails[m.MailId] = m
++			added = append(added, m)
++		}
+ 	}
++	s.Mail = next
++	if err := s.FlushPlayer(); err != nil {
++		s.Mail = old
++		return err
++	}
++	if notify {
++		for _, m := range added {
++			g.send(s, 0, &proto.ReceiveMailNotice{Mail: m})
++		}
++	}
++	return nil
++}
++func (g *Game) GetMails(s *model.Player, msg *alg.GameMsg) {
++	rsp := &proto.GetMailsRsp{}
+ 	defer g.send(s, msg.PacketId, rsp)
++	if err := g.SyncMailbox(s, false); err != nil {
++		rsp.Status = proto.StatusCode_StatusCode_BAD_REQ
++		return
++	}
++	rsp.Mails = s.GetMailModel().List(time.Now().Unix())
+ }
+-
+ func (g *Game) OperateMails(s *model.Player, msg *alg.GameMsg) {
+ 	req := msg.Body.(*proto.OperateMailsReq)
+-	rsp := &proto.OperateMailsRsp{
+-		Status:         proto.StatusCode_StatusCode_OK,
+-		Mails:          make([]*proto.MailBriefData, 0),
+-		ClaimResult:    make([]*proto.ItemDetail, 0),
+-		DeletedMailIds: make([]uint32, 0),
+-		OperateType:    req.OperateType,
+-		CollectStatus:  false,
++	rsp := &proto.OperateMailsRsp{Status: proto.StatusCode_StatusCode_BAD_REQ, OperateType: req.OperateType}
++	defer func() { g.send(s, msg.PacketId, rsp) }()
++	if err := g.SyncMailbox(s, false); err != nil {
++		return
+ 	}
+-	defer g.send(s, msg.PacketId, rsp)
++	// Clone the two mutable domains so failed persistence cannot leave a claim
++	// acknowledged in memory, or award the same items on the next request.
++	oldMail := s.Mail
++	oldItem := s.Item
++	s.Mail = &model.MailModel{LastDeliveryID: oldMail.LastDeliveryID, Mails: make(map[uint32]*proto.MailBriefData)}
++	for id, m := range oldMail.Mails {
++		s.Mail.Mails[id] = pb.Clone(m).(*proto.MailBriefData)
++	}
++	// Item snapshot via JSON excludes its mutex and deep-copies inventory maps.
++	item, err := cloneMailInventory(oldItem)
++	if err != nil {
++		s.Mail = oldMail
++		return
++	}
++	s.Item = item
++	result, err := s.OperateMail(req, time.Now())
++	if err == nil {
++		err = s.FlushPlayer()
++	}
++	if err != nil {
++		s.Mail = oldMail
++		s.Item = oldItem
++		return
++	}
++	rsp = result
+ }
+diff --git a/game/mail_admin.go b/game/mail_admin.go
+new file mode 100644
+--- /dev/null
++++ b/game/mail_admin.go
+@@ -0,0 +1,100 @@
++package game
++
++import (
++	"crypto/subtle"
++	"encoding/json"
++	"net"
++	"net/http"
++	"strings"
++
++	"github.com/gin-gonic/gin"
++	pb "google.golang.org/protobuf/proto"
++	"gucooing/lolo/db"
++	"gucooing/lolo/game/model"
++	"gucooing/lolo/protocol/proto"
++)
++
++func cloneMailInventory(item *model.ItemModel) (*model.ItemModel, error) {
++	if item == nil {
++		return nil, nil
++	}
++	bin, err := json.Marshal(item)
++	if err != nil {
++		return nil, err
++	}
++	out := new(model.ItemModel)
++	err = json.Unmarshal(bin, out)
++	return out, err
++}
++
++type mailAdminItem struct {
++	ItemID uint32 `json:"item_id"`
++	Num    int64  `json:"num"`
++}
++type mailAdminRequest struct {
++	UserID      uint32           `json:"user_id"`
++	RequestID   string           `json:"request_id"`
++	Sender      string           `json:"sender"`
++	Title       string           `json:"title"`
++	Content     string           `json:"content"`
++	OverdueDays uint32           `json:"overdue_days"`
++	Items       []*mailAdminItem `json:"items"`
++}
++
++// RegisterMailAdmin is opt-in. It never trusts X-Forwarded-For; both the TCP
++// peer and a >=32-byte operator secret are required. No player credentials work.
++func (g *Game) RegisterMailAdmin(router *gin.Engine, token string) {
++	if len(token) < 32 {
++		return
++	}
++	router.POST("/admin/mail", func(c *gin.Context) {
++		host, _, err := net.SplitHostPort(c.Request.RemoteAddr)
++		ip := net.ParseIP(host)
++		provided := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
++		if err != nil || ip == nil || !ip.IsLoopback() || !strings.HasPrefix(c.GetHeader("Authorization"), "Bearer ") || subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
++			c.Status(http.StatusUnauthorized)
++			return
++		}
++		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32768)
++		var req mailAdminRequest
++		dec := json.NewDecoder(c.Request.Body)
++		dec.DisallowUnknownFields()
++		if err := dec.Decode(&req); err != nil {
++			c.JSON(400, gin.H{"error": "invalid request"})
++			return
++		}
++		if req.UserID == 0 || len(req.RequestID) == 0 || len(req.RequestID) > 128 || !db.IsUserExists(req.UserID) {
++			c.JSON(400, gin.H{"error": "invalid recipient or request_id"})
++			return
++		}
++		m := &proto.MailBriefData{Sender: req.Sender, Title: req.Title, Content: req.Content, OverdueDay: req.OverdueDays, ContentType: proto.MailContentType_MailContentType_TEXT}
++		for _, it := range req.Items {
++			if it == nil {
++				c.JSON(400, gin.H{"error": "invalid attachment"})
++				return
++			}
++			m.Items = append(m.Items, &proto.BaseItem{ItemId: it.ItemID, Num: it.Num})
++		}
++		if err := model.ValidateMail(m); err != nil {
++			c.JSON(400, gin.H{"error": err.Error()})
++			return
++		}
++		payload, err := pb.MarshalOptions{Deterministic: true}.Marshal(m)
++		if err != nil {
++			c.Status(500)
++			return
++		}
++		row, err := db.EnqueueMail(req.RequestID, req.UserID, payload)
++		if err != nil {
++			c.JSON(409, gin.H{"error": "delivery failed or request_id conflict"})
++			return
++		}
++		// Delivery queue is already durable: online notification is best effort and
++		// heartbeat/login retries it. Do not claim success means already displayed.
++		select {
++		case g.taskChan <- &FuncTask{UserId: req.UserID, Fn: func(p *model.Player) { _ = g.SyncMailbox(p, true) }}:
++		default:
++		}
++		c.JSON(200, gin.H{"mail_id": row.ID, "state": "queued"})
++	})
++}
+diff --git a/gdconf/data.Notice.go b/gdconf/data.Notice.go
+index 2932657..aa6494e 100644
+--- a/gdconf/data.Notice.go
++++ b/gdconf/data.Notice.go
+@@ -5,6 +5,13 @@ type Notice struct {
+ }
+ 
+ type NoticeInfo struct {
++	Type             int        `json:"type"`
++	ImageUrl         string     `json:"imageUrl,omitempty"`
++	ImageHeight      int        `json:"imageHeight,omitempty"`
++	AfterLoginPopup  bool       `json:"afterLoginPopup"`
++	JumpType         int        `json:"jumpType,omitempty"`
++	JumpValue        string     `json:"jumpValue,omitempty"`
++	RefreshRedPoint  bool       `json:"refreshRedPoint"`
+ 	NoticeId         int        `json:"noticeId"`
+ 	Title            string     `json:"title"`
+ 	Content          []*Content `json:"content"`
+@@ -29,5 +36,5 @@ func (g *GameConfig) loadNotice() {
+ }
+ 
+ func GetNoticeList() []*NoticeInfo {
+-	return cc.Data.Notice.NoticeList
++	return CurrentServerNotices()
+ }
+diff --git a/gdconf/server_content.go b/gdconf/server_content.go
+new file mode 100644
+--- /dev/null
++++ b/gdconf/server_content.go
+@@ -0,0 +1,286 @@
++package gdconf
++
++import (
++	"bytes"
++	"encoding/json"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"sort"
++	"sync"
++	"time"
++
++	"gucooing/lolo/config"
++)
++
++// ServerContent is published locally. All timestamps are Unix seconds, with
++// inclusive start and exclusive end. Zero means unbounded. An empty list unpublishes.
++type ServerContent struct {
++	Notices    []*NoticeInfo     `json:"notices"`
++	Activities []*ServerActivity `json:"activities"`
++}
++
++type ServerActivity struct {
++	ActivityID uint32 `json:"activityId"`
++	Enabled    bool   `json:"enabled"`
++	StartTime  int64  `json:"startTime"`
++	EndTime    int64  `json:"endTime"`
++}
++
++func contentWindow(start, end, now int64) bool {
++	return (start == 0 || now >= start) && (end == 0 || now < end)
++}
++
++func DecodeServerContent(data []byte) (*ServerContent, error) {
++	if len(data) > 4<<20 {
++		return nil, fmt.Errorf("server content exceeds 4 MiB")
++	}
++	var result ServerContent
++	decoder := json.NewDecoder(bytes.NewReader(data))
++	decoder.DisallowUnknownFields()
++	if err := decoder.Decode(&result); err != nil {
++		return nil, err
++	}
++	if err := decoder.Decode(new(any)); err != io.EOF {
++		return nil, fmt.Errorf("trailing content")
++	}
++	return &result, nil
++}
++
++func (s *ServerContent) Validate(resourcePath string) error {
++	if s == nil {
++		return fmt.Errorf("missing content")
++	}
++	ids := make(map[int]bool)
++	for _, n := range s.Notices {
++		if n == nil || n.NoticeId <= 0 || ids[n.NoticeId] {
++			return fmt.Errorf("notice ID must be positive and unique")
++		}
++		ids[n.NoticeId] = true
++		if n.StartTime < 0 || n.EndTime < 0 || (n.EndTime != 0 && n.EndTime <= int64(n.StartTime)) {
++			return fmt.Errorf("notice %d has invalid time window", n.NoticeId)
++		}
++		if n.Title == "" && n.ImageUrl == "" {
++			return fmt.Errorf("notice %d requires title or image", n.NoticeId)
++		}
++	}
++	if len(s.Activities) == 0 {
++		return nil
++	}
++	// Match the Activity table row ID consumed by the client, not nested ActivityID.
++	var rows struct {
++		Activity struct {
++			Datas []struct {
++				ID uint32 `json:"ID"`
++			} `json:"Datas"`
++		} `json:"Activity"`
++	}
++	data, err := os.ReadFile(filepath.Join(resourcePath, "Excel", "Activity.json"))
++	if err != nil {
++		return fmt.Errorf("load activity configuration: %w", err)
++	}
++	if err = json.Unmarshal(data, &rows); err != nil {
++		return err
++	}
++	legal := make(map[uint32]bool)
++	for _, row := range rows.Activity.Datas {
++		legal[row.ID] = true
++	}
++	seen := make(map[uint32]bool)
++	for _, a := range s.Activities {
++		if a == nil || a.ActivityID == 0 || !legal[a.ActivityID] || seen[a.ActivityID] {
++			return fmt.Errorf("activity ID must be configured and unique")
++		}
++		seen[a.ActivityID] = true
++		if a.StartTime < 0 || a.EndTime < 0 || (a.EndTime != 0 && a.EndTime <= a.StartTime) {
++			return fmt.Errorf("activity %d has invalid time window", a.ActivityID)
++		}
++	}
++	return nil
++}
++
++type serverContentCacheKey struct{ dataPath, resourcePath string }
++type serverContentStamp struct {
++	exists         bool
++	size, modified int64
++}
++type serverContentCacheEntry struct {
++	stamps  [3]serverContentStamp
++	content *ServerContent
++	err     error
++}
++
++var publishedContentCache = struct {
++	sync.Mutex
++	entries map[serverContentCacheKey]serverContentCacheEntry
++}{entries: make(map[serverContentCacheKey]serverContentCacheEntry)}
++
++func serverContentPaths(dataPath, resourcePath string) (serverContentCacheKey, error) {
++	data, err := filepath.Abs(dataPath)
++	if err != nil {
++		return serverContentCacheKey{}, err
++	}
++	resource, err := filepath.Abs(resourcePath)
++	if err != nil {
++		return serverContentCacheKey{}, err
++	}
++	return serverContentCacheKey{dataPath: filepath.Clean(data), resourcePath: filepath.Clean(resource)}, nil
++}
++
++func serverContentStamps(key serverContentCacheKey) ([3]serverContentStamp, error) {
++	var result [3]serverContentStamp
++	paths := []string{filepath.Join(key.dataPath, "ServerContent.json"), filepath.Join(key.dataPath, "NoticeList.json"), filepath.Join(key.resourcePath, "Excel", "Activity.json")}
++	for i, path := range paths {
++		info, err := os.Stat(path)
++		if os.IsNotExist(err) {
++			continue
++		}
++		if err != nil {
++			return result, err
++		}
++		result[i] = serverContentStamp{exists: true, size: info.Size(), modified: info.ModTime().UnixNano()}
++	}
++	return result, nil
++}
++
++// LoadServerContent caches an immutable validated snapshot by absolute data/resource
++// paths and all input files' modification times/sizes. Time windows are evaluated
++// separately on each request, so expiry does not require a file edit. Callers must
++// treat the returned snapshot as read-only. Invalid replacements cache an error,
++// never the previous valid content; the activity caller consequently closes opens.
++func LoadServerContent(dataPath, resourcePath string) (*ServerContent, error) {
++	key, err := serverContentPaths(dataPath, resourcePath)
++	if err != nil {
++		return nil, err
++	}
++	publishedContentCache.Lock()
++	defer publishedContentCache.Unlock()
++	stamps, err := serverContentStamps(key)
++	if err != nil {
++		return nil, err
++	}
++	if cached, ok := publishedContentCache.entries[key]; ok && cached.stamps == stamps {
++		return cached.content, cached.err
++	}
++	content, err := loadServerContentUncached(key.dataPath, key.resourcePath)
++	if len(publishedContentCache.entries) >= 256 {
++		publishedContentCache.entries = make(map[serverContentCacheKey]serverContentCacheEntry)
++	}
++	publishedContentCache.entries[key] = serverContentCacheEntry{stamps: stamps, content: content, err: err}
++	return content, err
++}
++
++func loadServerContentUncached(dataPath, resourcePath string) (*ServerContent, error) {
++	data, err := os.ReadFile(filepath.Join(dataPath, "ServerContent.json"))
++	if os.IsNotExist(err) {
++		// Preserve the old deployment entry point while applying its real expiry dates.
++		data, err = os.ReadFile(filepath.Join(dataPath, "NoticeList.json"))
++		if os.IsNotExist(err) {
++			return &ServerContent{}, nil
++		}
++		if err != nil {
++			return nil, err
++		}
++		var notices []*NoticeInfo
++		if err = json.Unmarshal(data, &notices); err != nil {
++			return nil, err
++		}
++		return &ServerContent{Notices: notices}, nil
++	}
++	if err != nil {
++		return nil, err
++	}
++	result, err := DecodeServerContent(data)
++	if err != nil {
++		return nil, err
++	}
++	if err = result.Validate(resourcePath); err != nil {
++		return nil, err
++	}
++	return result, nil
++}
++
++func PublishedServerContent() (*ServerContent, error) {
++	resources := config.GetResources()
++	return LoadServerContent(resources.GetDataPath(), resources.GetResourcePath())
++}
++
++func (s *ServerContent) ActiveNotices(now int64) []*NoticeInfo {
++	result := make([]*NoticeInfo, 0)
++	for _, n := range s.Notices {
++		if n != nil && contentWindow(int64(n.StartTime), n.EndTime, now) {
++			result = append(result, n)
++		}
++	}
++	sort.SliceStable(result, func(i, j int) bool {
++		if result[i].OrderId != result[j].OrderId {
++			return result[i].OrderId < result[j].OrderId
++		}
++		return result[i].NoticeId < result[j].NoticeId
++	})
++	return result
++}
++
++func (s *ServerContent) ActivityIDs(now int64) (open, closed []uint32) {
++	open, closed = make([]uint32, 0), make([]uint32, 0)
++	for _, a := range s.Activities {
++		if a.Enabled && contentWindow(a.StartTime, a.EndTime, now) {
++			open = append(open, a.ActivityID)
++		} else {
++			closed = append(closed, a.ActivityID)
++		}
++	}
++	sort.Slice(open, func(i, j int) bool { return open[i] < open[j] })
++	sort.Slice(closed, func(i, j int) bool { return closed[i] < closed[j] })
++	return
++}
++
++// PublishServerContent validates before replacing the file. No database or player
++// mutation is performed; readers observe the old or the complete new JSON document.
++func PublishServerContent(dataPath, resourcePath string, data []byte) error {
++	content, err := DecodeServerContent(data)
++	if err != nil {
++		return err
++	}
++	if err = content.Validate(resourcePath); err != nil {
++		return err
++	}
++	if err = os.MkdirAll(dataPath, 0755); err != nil {
++		return err
++	}
++	file, err := os.CreateTemp(dataPath, ".ServerContent-*.json")
++	if err != nil {
++		return err
++	}
++	name := file.Name()
++	defer os.Remove(name)
++	if _, err = file.Write(data); err == nil {
++		err = file.Sync()
++	}
++	closeErr := file.Close()
++	if err != nil {
++		return err
++	}
++	if closeErr != nil {
++		return closeErr
++	}
++	if err = os.Rename(name, filepath.Join(dataPath, "ServerContent.json")); err != nil {
++		return err
++	}
++	// Also invalidate in-process readers when a filesystem has coarse timestamps.
++	if key, pathErr := serverContentPaths(dataPath, resourcePath); pathErr == nil {
++		publishedContentCache.Lock()
++		delete(publishedContentCache.entries, key)
++		publishedContentCache.Unlock()
++	}
++	return nil
++}
++
++func CurrentServerNotices() []*NoticeInfo {
++	content, err := PublishedServerContent()
++	if err != nil {
++		return make([]*NoticeInfo, 0)
++	}
++	return content.ActiveNotices(time.Now().Unix())
++}
+diff --git a/sdk/dispatch.go b/sdk/dispatch.go
+index e4068f6..2a63856 100644
+--- a/sdk/dispatch.go
++++ b/sdk/dispatch.go
+@@ -12,8 +12,13 @@ import (
+ )
+ 
+ func getNoticeList(c *gin.Context) {
++	content, err := gdconf.PublishedServerContent()
++	if err != nil {
++		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "server content unavailable", "data": []any{}, "serverTime": time.Now().Unix()})
++		return
++	}
+ 	c.JSON(http.StatusOK, &quick.GetNoticeList{
+-		Data:       gdconf.GetNoticeList(),
++		Data:       content.ActiveNotices(time.Now().Unix()),
+ 		ServerTime: time.Now().Unix(),
+ 	})
+ }
+diff --git a/game/player_server_activity.go b/game/player_server_activity.go
+new file mode 100644
+--- /dev/null
++++ b/game/player_server_activity.go
+@@ -0,0 +1,97 @@
++package game
++
++import (
++	"sort"
++	"sync"
++	"time"
++
++	"gucooing/lolo/game/model"
++	"gucooing/lolo/gdconf"
++	"gucooing/lolo/protocol/proto"
++)
++
++type serverActivityState struct {
++	uuid    string
++	open    []uint32
++	closed  []uint32
++	touched int64
++}
++
++var serverActivityCache = struct {
++	sync.Mutex
++	players map[uint32]serverActivityState
++}{players: make(map[uint32]serverActivityState)}
++
++// ResetServerActivityNotice forces a fresh snapshot on a login or reconnect.
++func (g *Game) ResetServerActivityNotice(s *model.Player) {
++	serverActivityCache.Lock()
++	state := serverActivityCache.players[s.UserId]
++	state.uuid = "\x00"
++	serverActivityCache.players[s.UserId] = state
++	serverActivityCache.Unlock()
++}
++
++// ServerActivityNotice exposes only explicitly published, configured activities.
++// Call on login and heartbeat; unchanged states generate no network messages.
++func (g *Game) ServerActivityNotice(s *model.Player) {
++	content, err := gdconf.PublishedServerContent()
++	if err != nil {
++		content = &gdconf.ServerContent{}
++	} // invalid publication closes previous opens
++	g.serverActivityNoticeAt(s, content, time.Now().Unix())
++}
++
++func sameActivityIDs(a, b []uint32) bool {
++	if len(a) != len(b) {
++		return false
++	}
++	for i := range a {
++		if a[i] != b[i] {
++			return false
++		}
++	}
++	return true
++}
++
++func (g *Game) serverActivityNoticeAt(s *model.Player, content *gdconf.ServerContent, now int64) {
++	open, closed := content.ActivityIDs(now)
++	serverActivityCache.Lock()
++	old, exists := serverActivityCache.players[s.UserId]
++	first := !exists || old.uuid != s.LoginUUID
++	if !first && sameActivityIDs(old.open, open) && sameActivityIDs(old.closed, closed) {
++		old.touched = now
++		serverActivityCache.players[s.UserId] = old
++		serverActivityCache.Unlock()
++		return
++	}
++	// Include removed or expired formerly-open IDs so clients do not retain stale panels.
++	closing := make(map[uint32]bool)
++	for _, id := range closed {
++		closing[id] = true
++	}
++	for _, id := range old.open {
++		closing[id] = true
++	}
++	for _, id := range open {
++		delete(closing, id)
++	}
++	closeIDs := make([]uint32, 0, len(closing))
++	for id := range closing {
++		closeIDs = append(closeIDs, id)
++	}
++	sort.Slice(closeIDs, func(i, j int) bool { return closeIDs[i] < closeIDs[j] })
++	serverActivityCache.players[s.UserId] = serverActivityState{uuid: s.LoginUUID, open: open, closed: closed, touched: now}
++	// Do not retain disconnected users indefinitely. A reconnect is a new snapshot.
++	for id, state := range serverActivityCache.players {
++		if now-state.touched > 86400 {
++			delete(serverActivityCache.players, id)
++		}
++	}
++	serverActivityCache.Unlock()
++	if len(closeIDs) > 0 {
++		g.send(s, 0, &proto.ActivityChangeNotice{Status: proto.StatusCode_StatusCode_OK, IsOpen: false, ActivityId: closeIDs})
++	}
++	if len(open) > 0 {
++		g.send(s, 0, &proto.ActivityChangeNotice{Status: proto.StatusCode_StatusCode_OK, IsOpen: true, ActivityId: open})
++	}
++}
+diff --git a/tools/server-content/main.go b/tools/server-content/main.go
+new file mode 100644
+--- /dev/null
++++ b/tools/server-content/main.go
+@@ -0,0 +1,43 @@
++// server-content validates or atomically publishes local notices/activity visibility.
++// It does not connect to the server or database.
++package main
++
++import (
++	"flag"
++	"fmt"
++	"os"
++
++	"gucooing/lolo/gdconf"
++)
++
++func main() {
++	input := flag.String("input", "", "path to a ServerContent JSON document")
++	dataPath := flag.String("data-path", "./data", "server Resources.DataPath")
++	resourcePath := flag.String("resource-path", "./Resource", "server Resources.ResourcePath")
++	check := flag.Bool("check", false, "validate only; do not publish")
++	flag.Parse()
++	if *input == "" {
++		fmt.Fprintln(os.Stderr, "-input is required; use -check to validate without publishing")
++		os.Exit(2)
++	}
++	data, err := os.ReadFile(*input)
++	if err == nil {
++		var content *gdconf.ServerContent
++		content, err = gdconf.DecodeServerContent(data)
++		if err == nil {
++			err = content.Validate(*resourcePath)
++		}
++		if err == nil && !*check {
++			err = gdconf.PublishServerContent(*dataPath, *resourcePath, data)
++		}
++	}
++	if err != nil {
++		fmt.Fprintln(os.Stderr, err)
++		os.Exit(1)
++	}
++	if *check {
++		fmt.Println("Server content validated; no files changed")
++	} else {
++		fmt.Println("Published ServerContent.json; notices refresh on query, activities on login/heartbeat")
++	}
++}
+diff --git a/game/model/treasure.go b/game/model/treasure.go
+index 99f9b51..f690b98 100644
+--- a/game/model/treasure.go
++++ b/game/model/treasure.go
+@@ -42,6 +42,9 @@ type DropItem struct {
+ }
+ 
+ func (d *DropItem) PbDropItem() *proto.DropItem {
++	if d == nil {
++		return nil
++	}
+ 	info := &proto.DropItem{
+ 		Index: d.Index,
+ 		Items: make([]*proto.ItemDetail, len(d.Items)),

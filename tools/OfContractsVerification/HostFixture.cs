@@ -2,11 +2,13 @@
 namespace ModLoader
 {
     public interface ILogic { string Name {get;} string Version {get;} void OnLoad(); void OnUpdate(); void OnUnload(); }
+    public sealed class LogicModule { public string Id { get; init; } = ""; }
     public sealed class LogicLoader
     {
         internal HashSet<string> Modules { get; } = new();
         internal Dictionary<string,ILogic> Loaded { get; } = new();
         public ILogic? GetModule(string id) => Loaded.GetValueOrDefault(id);
+        public IEnumerable<LogicModule> GetAllModules() => Loaded.Select(p => new LogicModule { Id = p.Key });
         public static LogicLoader Instance { get; } = new();
         public bool HasModule(string id) => Modules.Contains(id);
     }
@@ -16,7 +18,7 @@ internal sealed class PuzzlePanel(Action open) : ModLoader.ILogic, IServiceProvi
     public string Name => "PuzzlePanel";
     public string Version => "1.0.0";
     public object? GetService(Type type) => type == typeof(IReadOnlyDictionary<string,Action>)
-        ? new Dictionary<string,Action> { ["lobby"] = open } : null;
+        ? new Dictionary<string,Action> { ["lobby"] = open, ["open"] = open, ["fail"] = () => throw new InvalidOperationException("test failure") } : null;
     public void OnLoad() {}
     public void OnUpdate() {}
     public void OnUnload() {}

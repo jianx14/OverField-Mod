@@ -37,7 +37,7 @@ internal sealed class UnitySettings : ISettings
     }
 }
 
-public sealed class Entry : ILogic
+public sealed class Entry : ILogic, IServiceProvider
 {
     private readonly AdaptivePolicy policy = new();
     private readonly BundleOptimizer bundles = new();
@@ -59,6 +59,13 @@ public sealed class Entry : ILogic
     public string Version => "1.2.1";
     public string Diagnostics() => $"loaded={loaded}, enabled={options.Enabled}, faulted={faulted}, tier={policy.Tier}, fps={policy.LastFps:F1}, focused={focused}";
 
+    public object? GetService(Type serviceType) => serviceType == typeof(IReadOnlyDictionary<string, Action>)
+        ? new System.Collections.ObjectModel.ReadOnlyDictionary<string, Action>(new Dictionary<string, Action>
+        {
+            ["open"] = () => panel?.Show(),
+            ["close"] = () => panel?.Hide(),
+            ["details"] = () => panel?.ToggleDetails(),
+        }) : null;
     public void OnLoad()
     {
         if (loaded) return;

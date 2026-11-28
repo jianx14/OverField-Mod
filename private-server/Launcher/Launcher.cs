@@ -100,9 +100,8 @@ namespace OverFieldLauncher {
             root = directory;
             Text = "开放空间 · 服务器启动器";
             Font = new Font("Microsoft YaHei UI", 10);
-            ClientSize = new Size(700, 510);
-            MinimumSize = MaximumSize = Size;
-            MaximizeBox = false;
+            ClientSize = new Size(1040, 800);
+            MinimumSize = new Size(940, 720);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(245, 247, 251);
             var title = new Label { Text = "开放空间服务器", Font = new Font(Font.FontFamily, 20, FontStyle.Bold), AutoSize = true, Location = new Point(26, 22) };
@@ -124,10 +123,20 @@ namespace OverFieldLauncher {
             log.BackColor = Color.White; log.BorderStyle = BorderStyle.FixedSingle;
             Controls.Add(log);
             AddLabel("服务日志显示在独立控制台；需要联机时请先启动你自己的 FRP 映射。", 28, 481, 655);
+            var serviceControls = Controls.Cast<Control>().ToArray();
+            var pages = new TabControl { Dock = DockStyle.Fill, Padding = new Point(20, 8) };
+            var servicePage = new TabPage("服务启停") { BackColor = BackColor, AutoScroll = true };
+            servicePage.Controls.AddRange(serviceControls);
+            var backend = new OperationsService(root);
+            var mailPanel = new MailPanel(backend);
+            var contentPanel = new ContentPanel(backend);
+            var mailPage = new TabPage("发送邮件"); mailPage.Controls.Add(mailPanel);
+            var contentPage = new TabPage("公告与活动"); contentPage.Controls.Add(contentPanel);
+            pages.TabPages.AddRange(new[] { servicePage, mailPage, contentPage }); Controls.Add(pages);
             timer.Interval = 2000;
             timer.Tick += delegate { if (!busy) RefreshStatus(); };
             Shown += delegate { RefreshStatus(); timer.Start(); Append("已就绪。启动器不会自动更改配置或存档。"); };
-            FormClosing += delegate(object sender, FormClosingEventArgs e) { if (busy) { e.Cancel = true; Append("正在操作，请等待完成后再关闭窗口。"); } };
+            FormClosing += delegate(object sender, FormClosingEventArgs e) { if (busy || mailPanel.Busy || contentPanel.Busy) { e.Cancel = true; MessageBox.Show(this, "正在操作，请等待完成后再关闭窗口。", "操作进行中"); } };
             FormClosed += delegate { timer.Dispose(); };
         }
         void AddLabel(string text, int x, int y, int width) {

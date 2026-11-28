@@ -9,8 +9,8 @@
     <RootNamespace>Chat.Server</RootNamespace>
     <AssemblyName>Chat.Server</AssemblyName>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Version>1.0.1</Version>
-    <InformationalVersion>1.0.1-board</InformationalVersion>
+    <Version>1.2.0</Version>
+    <InformationalVersion>1.2.0-screen-live</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

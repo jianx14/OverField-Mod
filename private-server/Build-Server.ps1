@@ -34,7 +34,7 @@ $env:GOPATH=Join-Path $tools 'gopath'
 $env:GOTMPDIR=Join-Path $tools 'tmp'
 $env:GOTOOLCHAIN='local'
 $env:CGO_ENABLED='0'
-& $go -C $lolo test ./... -count=1
+& $go -C $lolo test ./... -count=1 -timeout 180s
 if ($LASTEXITCODE -ne 0) { throw 'Server tests failed; binary not replaced.' }
 if (!$TestOnly) {
     $exe = Join-Path $lolo 'bin/Lolo_windows_amd64.exe'
@@ -45,7 +45,10 @@ if (!$TestOnly) {
         New-Item -ItemType Directory -Force $backup | Out-Null
         Copy-Item $exe $backup
     }
-    & $go -C $lolo build -trimpath -ldflags '-s -w -X gucooing/lolo/pkg.Commit=375423e-local-fixes -X gucooing/lolo/pkg.ServerVersion=local-sandbox-17' -o $exe ./main.go
+    & $go -C $lolo build -trimpath -ldflags '-s -w -X gucooing/lolo/pkg.Commit=375423e-local-fixes -X gucooing/lolo/pkg.ServerVersion=local-sandbox-20' -o $exe ./main.go
     if ($LASTEXITCODE -ne 0) { throw 'Server build failed.' }
+    $contentTool = Join-Path $lolo 'bin/server-content.exe'
+    & $go -C $lolo build -trimpath -o $contentTool ./tools/server-content
+    if ($LASTEXITCODE -ne 0) { throw 'Server content tool build failed.' }
     Get-FileHash $exe -Algorithm SHA256
 }

@@ -49,7 +49,7 @@ internal sealed partial class MainLogic : IDisposable
         PaintingSystem.SetSceneBoardAutomaticPlacement(false);
         TipMsgCore.Tip_actions += OnLocalMessage;
         RefreshCharacterName();
-        _notice = "F8 打开画板；选择你画我猜或自由绘画同步模式";
+        _notice = "通过模组动作或 dg 打开画板；选择你画我猜或自由绘画同步模式";
     }
 
     private void OnLocalMessage(string name, string text)

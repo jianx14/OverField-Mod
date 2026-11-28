@@ -1,14 +1,22 @@
+using System;
+using System.Collections.Generic;
 using System.Reflection;
 using MelonLoader;
 using ModLoader;
 
 namespace DrawGuessModule;
 
-public sealed class Entry : ILogic
+public sealed class Entry : ILogic, IServiceProvider
 {
     public string Name => "DrawGuessModule";
     public string Version => typeof(Entry).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "1.0.0";
     private MainLogic? _logic;
+    public object? GetService(Type serviceType) => serviceType == typeof(IReadOnlyDictionary<string, Action>)
+        ? new System.Collections.ObjectModel.ReadOnlyDictionary<string, Action>(new Dictionary<string, Action>
+        {
+            ["open"] = () => { if (_logic != null) PaintingSystem.Show(); },
+            ["close"] = () => { if (_logic != null) PaintingSystem.Hide(); },
+        }) : null;
     public void OnLoad()
     {
         if (_logic != null) return;

@@ -5,8 +5,14 @@ using mod;
 
 namespace LocalHomeModule;
 
-public sealed class Entry : ILogic
+public sealed class Entry : ILogic, IServiceProvider
 {
+    public object? GetService(Type serviceType) => serviceType == typeof(IReadOnlyDictionary<string, Action>)
+        ? new Dictionary<string, Action>
+        {
+            ["open"] = () => panel?.SetVisible(true),
+            ["close"] = () => panel?.SetVisible(false)
+        } : null;
     public string Name => "LocalHomeModule";
     public string Version => "1.11.0";
     private static HomePanel? panel;

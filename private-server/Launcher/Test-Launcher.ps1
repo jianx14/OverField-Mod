@@ -71,7 +71,7 @@ class LauncherTest {
 }
 '@
 [IO.File]::WriteAllText((Join-Path $fixture 'harness.cs'), $harness, (New-Object Text.UTF8Encoding($true)))
-& $csc /nologo /codepage:65001 /target:winexe /main:LauncherTest ("/out:" + (Join-Path $fixture 'Test.exe')) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Management.dll (Join-Path $PSScriptRoot 'Launcher.cs') (Join-Path $fixture 'harness.cs')
+& $csc /nologo /codepage:65001 /target:winexe /main:LauncherTest ("/out:" + (Join-Path $fixture 'Test.exe')) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Management.dll (Join-Path $PSScriptRoot 'Launcher.cs') (Join-Path $PSScriptRoot 'OperationsService.cs') (Join-Path $PSScriptRoot 'MailPanel.cs') (Join-Path $PSScriptRoot 'ContentPanel.cs') (Join-Path $fixture 'harness.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Test harness compilation failed' }
 $info = New-Object Diagnostics.ProcessStartInfo
 $info.FileName = Join-Path $fixture 'Test.exe'

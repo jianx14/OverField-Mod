@@ -10,13 +10,17 @@ internal static class AutoLogin
     private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
     private static PropertyInfo _handler = null!, _main = null!, _owner = null!, _init = null!, _uid = null!, _token = null!, _name = null!, _region = null!;
     private static MethodInfo _done = null!, _start = null!;
-    private static LocalLoginClient? _client;
+    private static Func<Task<LocalLoginResult>>? _client;
     private static Task<LocalLoginResult>? _pending;
     private static object? _ui;
     private static bool _applied, _entered, _entering;
 
     internal static void Install(HarmonyLib.Harmony harmony, string endpoint, string accountFile)
+        => Install(harmony, () => new LocalLoginClient(endpoint, accountFile).LoginAsync());
+
+    internal static void Install(HarmonyLib.Harmony harmony, Func<Task<LocalLoginResult>> authenticate)
     {
+        Stop();
         var sdk = Resolve("Il2Cpp.MainSDK");
         var handler = Resolve("Il2Cpp.SDKHandler");
         var ui = Resolve("Il2CppInutan.UILoginSystem");
@@ -28,7 +32,7 @@ internal static class AutoLogin
         _done = Method(ui, "OnSDKLoginDone"); _start = Method(ui, "OnStartGame", typeof(string));
         foreach (var p in new[] { _init, _uid, _token, _name })
             if (!p.CanWrite) throw new InvalidOperationException("Auto-login game contract changed");
-        _client = new LocalLoginClient(endpoint, accountFile);
+        _client = authenticate ?? throw new ArgumentNullException(nameof(authenticate));
         Patch(harmony, Method(iterator, "MoveNext"), nameof(Initialize));
         Patch(harmony, Method(handler, "LoginSDK"), nameof(Login));
         Patch(harmony, _start, nameof(Start));
@@ -77,7 +81,8 @@ internal static class AutoLogin
     private static void Begin()
     {
         if (_client == null || _pending != null || _applied) return;
-        _pending = Task.Run(() => _client.LoginAsync());
+        var authenticate = _client;
+        _pending = Task.Run(authenticate);
         MelonLogger.Msg("[PrivateServer] Authenticating local account...");
     }
     internal static void Tick()
@@ -112,7 +117,7 @@ internal static class AutoLogin
             MelonLogger.Error("[PrivateServer] Auto-login stopped (" + (ex.InnerException ?? ex).GetType().Name + "). Check server/account file, then click Start to retry.");
         }
     }
-    internal static void Stop() { _client = null; _ui = null; }
+    internal static void Stop() { _client = null; _ui = null; _pending = null; _applied = _entered = _entering = false; }
     private static Type Resolve(string name) => AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(name, false)).FirstOrDefault(t => t != null) ?? throw new TypeLoadException(name);
     private static PropertyInfo Property(Type t, string n) => t.GetProperty(n, Flags) ?? throw new MissingMemberException(t.FullName, n);
     private static MethodInfo Method(Type t, string n, params Type[] args) => t.GetMethod(n, Flags, null, args, null) ?? throw new MissingMethodException(t.FullName, n);
