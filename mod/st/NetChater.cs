@@ -1,252 +1,230 @@
 using Chat.Client;
-using Il2CppInutan;
 using MelonLoader;
+using mod.Network;
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using UnityEngine;
 
 namespace mod.st
 {
-    /// <summary>Host-owned connection. Modules borrow Client and serialize room controls with ChannelGate.</summary>
+    /// <summary>Host-owned compatibility facade. All business transport lives in the attached Logic backend.</summary>
     public sealed partial class NetChater : IDisposable
     {
         public static NetChater Instance { get; private set; } = new();
         public const string PublicHost = "113.219.237.106";
         public const int PublicPort = 15602;
         private readonly object _state = new();
-        private readonly ConcurrentQueue<Action> _main = new();
+        private volatile Binding? _binding;
         private ChatClient? _client;
-        private CancellationTokenSource? _connection;
-        private Task _connectTask = Task.CompletedTask;
-        private int _generation, _channelRevision;
-        private string _activeHost = "";
-        private int _activePort;
-        private string _desiredChannel = "", _joinedChannel = "";
-        private bool _channelBusy, _disposed;
-        private DateTime _retryAt;
-        public ChatClient? Client => _client;
+        private long _providerGeneration, _closedEpoch = long.MinValue;
+        private bool _disposed, _wantConnected;
         public SemaphoreSlim ChannelGate { get; } = new(1, 1);
-        public string DesiredChannel => _desiredChannel;
-        public int ChannelRevision => Volatile.Read(ref _channelRevision);
-        public bool ChannelReady => IsConnected && !_channelBusy && _desiredChannel.Length > 0 &&
-            _joinedChannel == _desiredChannel && Channels.Count == 1 && Channels[0] == _desiredChannel;
-        public bool IsConnected => _client?.IsConnected == true;
-        public bool IsConnecting { get; private set; }
-        public string? Nick => _client?.Nick;
-        public IReadOnlyList<string> Channels => _client?.Channels ?? Array.Empty<string>();
         public string Host = PublicHost;
         public int Port = PublicPort;
         public string BaseNick = "ModPlayer";
+        public ChatClient? Client
+        {
+            get
+            {
+                ChatClient? retired, current;
+                lock (_state) { retired = EnsureProxy(); current = _client; }
+                retired?.Invalidate("业务连接已更换");
+                return current;
+            }
+        }
+        public IBusinessConnection? Connection => Client;
+        public string DesiredChannel => _binding?.Backend.DesiredChannel ?? "";
+        public int ChannelRevision => _binding?.Backend.ChannelRevision ?? 0;
+        public bool ChannelReady => _binding?.Backend.ChannelReady == true;
+        public bool IsConnected => _binding?.Backend.IsConnected == true;
+        public bool IsConnecting => _binding?.Backend.IsConnecting == true;
+        public string? Nick => _binding?.Backend.Nick;
+        public IReadOnlyList<string> Channels => _binding?.Backend.Channels ?? Array.Empty<string>();
         public event Action<ChatMessage>? OnMessageReceived;
         public event Action<ChannelEventInfo>? OnChannelEvent;
         public event Action<bool, string>? OnConnectionChanged;
         public event Action? OnChannelReady;
-        private bool Current(int generation, ChatClient client) => !_disposed && generation == Volatile.Read(ref _generation) && ReferenceEquals(_client, client);
-        private void Queue(int generation, Action action) => _main.Enqueue(() => { if (!_disposed && generation == _generation) action(); });
         public static string HideEndpoint(string text) => (text ?? "").Replace(PublicHost + ":" + PublicPort, "公网服务器").Replace(PublicHost, "公网服务器");
         private static void Log(string text) => MelonLogger.Msg("[Chat] " + HideEndpoint(text));
 
-        public void Connect(string? host = null, int? port = null, string? nick = null)
+        private sealed class Binding
         {
-            _ = ConnectObserved(host ?? Host, port ?? Port, nick ?? BaseNick);
+            public readonly IBusinessNetworkBackend Backend;
+            public readonly long Generation;
+            public readonly Action<ChatMessage> Message;
+            public readonly Action<ChannelEventInfo> Channel;
+            public readonly Action<bool, string> Changed;
+            public readonly Action Ready;
+            public readonly Action<long, string, string> Notification;
+            public readonly Action<long, string> Closed;
+            public Binding(NetChater owner, IBusinessNetworkBackend backend, long generation)
+            {
+                Backend = backend; Generation = generation;
+                Message = value => { if (owner.IsBinding(this)) owner.OnMessageReceived?.Invoke(value); };
+                Channel = value => { if (owner.IsBinding(this)) owner.OnChannelEvent?.Invoke(value); };
+                Changed = (connected, reason) => { if (owner.IsBinding(this)) { _ = owner.Client; owner.OnConnectionChanged?.Invoke(connected, reason); } };
+                Ready = () => { if (owner.IsBinding(this)) owner.OnChannelReady?.Invoke(); };
+                Notification = (epoch, command, json) => owner.Notify(this, epoch, command, json);
+                Closed = (epoch, reason) => owner.CloseProxy(this, epoch, reason);
+            }
+            public void Subscribe()
+            {
+                Backend.MessageReceived += Message; Backend.ChannelEvent += Channel;
+                Backend.ConnectionChanged += Changed; Backend.ChannelBecameReady += Ready;
+                Backend.Notification += Notification; Backend.ConnectionClosed += Closed;
+            }
+            public void Unsubscribe()
+            {
+                Backend.MessageReceived -= Message; Backend.ChannelEvent -= Channel;
+                Backend.ConnectionChanged -= Changed; Backend.ChannelBecameReady -= Ready;
+                Backend.Notification -= Notification; Backend.ConnectionClosed -= Closed;
+            }
         }
+        private bool IsBinding(Binding binding) => !_disposed && ReferenceEquals(_binding, binding);
+        public void AttachBackend(IBusinessNetworkBackend backend)
+        {
+            if (backend == null) throw new ArgumentNullException(nameof(backend));
+            bool restore;
+            lock (_state)
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(NetChater));
+                if (ReferenceEquals(_binding?.Backend, backend)) return;
+                if (_binding != null) throw new InvalidOperationException("A business backend is already attached");
+                _closedEpoch = long.MinValue;
+                _binding = new Binding(this, backend, ++_providerGeneration);
+                _binding.Subscribe(); EnsureProxy(); restore = _wantConnected;
+            }
+            if (restore) Connect();
+        }
+        public void DetachBackend(IBusinessNetworkBackend backend)
+        {
+            Binding? old; ChatClient? proxy;
+            lock (_state)
+            {
+                old = _binding;
+                if (old == null || !ReferenceEquals(old.Backend, backend)) return;
+                _binding = null; ++_providerGeneration;
+                proxy = _client; _client = null;
+            }
+            old.Unsubscribe();
+            proxy?.Invalidate("业务模块已卸载");
+            // The module owns backend disposal. Keep the user's connection intent for its replacement.
+        }
+        public void AttachRuntime(IBusinessNetworkBackend backend) => AttachBackend(backend);
+        public void DetachRuntime(IBusinessNetworkBackend backend) => DetachBackend(backend);
+        // Caller holds _state; retire outside that lock because Disconnected invokes consumers.
+        private ChatClient? EnsureProxy()
+        {
+            var current = _binding;
+            if (current == null) return null;
+            long epoch = current.Backend.ConnectionEpoch;
+            if (epoch == _closedEpoch || !current.Backend.IsConnected)
+            {
+                ChatClient? disconnected = _client; _client = null;
+                return disconnected;
+            }
+            ChatClient? retired = null;
+            if (_client == null || !_client.Matches(current.Generation, epoch))
+            {
+                retired = _client;
+                _client = new ChatClient(this, current.Generation, epoch);
+            }
+            _client.UpdateMetadata(current.Backend.Nick, current.Backend.Channels,
+                current.Backend.SessionId, current.Backend.ServerJson, current.Backend.LastListTruncated);
+            return retired;
+        }
+        private void Notify(Binding binding, long epoch, string command, string json)
+        {
+            ChatClient? proxy, retired;
+            lock (_state)
+            {
+                if (!IsBinding(binding) || epoch != binding.Backend.ConnectionEpoch || epoch == _closedEpoch) return;
+                retired = EnsureProxy(); proxy = _client;
+            }
+            retired?.Invalidate("业务连接已更换");
+            proxy?.Notify(command, json);
+        }
+        private void CloseProxy(Binding binding, long epoch, string reason)
+        {
+            ChatClient? proxy = null;
+            lock (_state)
+            {
+                if (!IsBinding(binding)) return;
+                if (epoch == binding.Backend.ConnectionEpoch) _closedEpoch = epoch;
+                if (_client?.Matches(binding.Generation, epoch) == true) { proxy = _client; _client = null; }
+            }
+            proxy?.Invalidate(reason);
+        }
+        internal bool IsProxyCurrent(long generation, long epoch)
+        {
+            var binding = _binding;
+            return !_disposed && binding != null && binding.Generation == generation &&
+                binding.Backend.ConnectionEpoch == epoch && epoch != _closedEpoch && binding.Backend.IsConnected;
+        }
+        internal async Task<string> RequestAsync(long generation, long epoch, string command, string json, CancellationToken token)
+        {
+            IBusinessNetworkBackend backend;
+            lock (_state)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!IsProxyCurrent(generation, epoch)) throw new BusinessNetworkException("stale_connection", "业务连接已失效");
+                backend = _binding!.Backend;
+            }
+            string reply = await backend.RequestAsync(epoch, command, json, token).ConfigureAwait(false);
+            if (!IsProxyCurrent(generation, epoch)) throw new BusinessNetworkException("stale_connection", "业务连接已更换，忽略旧响应");
+            return reply;
+        }
+        public void Connect(string? host = null, int? port = null, string? nick = null) => _ = ConnectObserved(host ?? Host, port ?? Port, nick ?? BaseNick);
         private async Task ConnectObserved(string host, int port, string nick)
         {
             try { await ConnectAsync(host, port, nick).ConfigureAwait(false); }
             catch (OperationCanceledException) { }
-            catch (Exception e) { _main.Enqueue(() => Log("连接失败：" + e.Message)); }
+            catch (Exception e) { Log("连接失败：" + e.Message); }
         }
         public Task ConnectAsync(string host, int port, string nick, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(host) || port < 1 || port > 65535) throw new ArgumentException("服务器地址或端口无效");
             if (string.IsNullOrWhiteSpace(nick)) throw new ArgumentException("请进入游戏取得当前角色名后连接");
-            host = host.Trim().Trim('[', ']');
+            IBusinessNetworkBackend? backend;
+            string targetHost = host.Trim().Trim('[', ']');
             lock (_state)
             {
                 if (_disposed) throw new ObjectDisposedException(nameof(NetChater));
                 cancellationToken.ThrowIfCancellationRequested();
-                if (string.Equals(_activeHost, host, StringComparison.OrdinalIgnoreCase) && _activePort == port)
-                {
-                    if (IsConnected) return Task.CompletedTask;
-                    if (IsConnecting && !_connectTask.IsCompleted) return _connectTask.WaitAsync(cancellationToken);
-                }
-                Host = host; Port = port; BaseNick = nick;
-                _activeHost = host; _activePort = port;
-                InvalidateConnection();
-                int generation = _generation;
-                var lifetime = new CancellationTokenSource();
-                _connection = lifetime;
-                IsConnecting = true;
-                _connectTask = Task.Run(() => ConnectCore(host, port, nick, generation, lifetime.Token));
-                return _connectTask.WaitAsync(cancellationToken);
+                Host = targetHost; Port = port; BaseNick = nick; _wantConnected = true;
+                backend = _binding?.Backend;
             }
-        }
-        private void InvalidateConnection()
-        {
-            Interlocked.Increment(ref _generation);
-            Interlocked.Increment(ref _channelRevision);
-            _joinedChannel = ""; _channelBusy = false; _retryAt = default;
-            _connection?.Cancel();
-            _connection?.Dispose(); _connection = null;
-            var old = _client; _client = null; old?.Dispose();
-            IsConnecting = false;
-        }
-        private async Task ConnectCore(string host, int port, string nick, int generation, CancellationToken token)
-        {
-            ChatClient? client = null;
-            bool locked = false;
-            try
-            {
-                await ChannelGate.WaitAsync(token).ConfigureAwait(false); locked = true;
-                lock (_state)
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (_disposed || generation != _generation) throw new OperationCanceledException(token);
-                    client = new ChatClient(); _client = client;
-                }
-                ChatClient connection = client;
-                connection.MessageReceived += msg =>
-                {
-                    int revision = ChannelRevision;
-                    Queue(generation, () => { if (Current(generation, connection) && revision == ChannelRevision && ChannelReady && msg.Channel == DesiredChannel) OnMessageReceived?.Invoke(msg); });
-                };
-                connection.ChannelEvent += evt =>
-                {
-                    int revision = ChannelRevision;
-                    Queue(generation, () =>
-                    {
-                        if (!Current(generation, connection) || revision != ChannelRevision || !ChannelReady || evt.Channel != DesiredChannel) return;
-                        // Legacy NetPlayer handlers use Add/indexers: suppress duplicate and already-removed roster events.
-                        if (NetPlayer.root != null && ((evt.Type == "join" && NetPlayer.Instance.players.ContainsKey(evt.Nick)) ||
-                            (evt.Type == "leave" && !NetPlayer.Instance.players.ContainsKey(evt.Nick)))) return;
-                        OnChannelEvent?.Invoke(evt);
-                    });
-                };
-                connection.Disconnected += reason => Queue(generation, () =>
-                {
-                    if (!Current(generation, connection)) return;
-                    lock (_state) { if (Current(generation, connection)) InvalidateConnection(); }
-                    ResetRoster();
-                    OnConnectionChanged?.Invoke(false, HideEndpoint(reason));
-                    Log("连接已断开：" + reason);
-                });
-                await connection.ConnectAsync(host, port, nick, token, nicknameRetryCount: 10).ConfigureAwait(false);
-                Queue(generation, () => Log("已连接，昵称：" + connection.Nick + "；等待游戏频道同步"));
-            }
-            catch (Exception e)
-            {
-                lock (_state)
-                {
-                    if (generation == _generation) { _client = null; client?.Dispose(); }
-                }
-                Queue(generation, () => { ResetRoster(); OnConnectionChanged?.Invoke(false, HideEndpoint(e.Message)); });
-                throw;
-            }
-            finally
-            {
-                if (locked) ChannelGate.Release();
-                lock (_state) { if (generation == _generation) IsConnecting = false; }
-            }
+            return backend?.ConnectAsync(targetHost, port, nick, cancellationToken) ?? Task.CompletedTask;
         }
         public void Disconnect()
         {
-            int generation;
-            lock (_state) { InvalidateConnection(); generation = _generation; }
-            Queue(generation, () => { ResetRoster(); OnConnectionChanged?.Invoke(false, "主动断开"); Log("已断开连接"); });
+            IBusinessNetworkBackend? backend;
+            lock (_state) { _wantConnected = false; backend = _binding?.Backend; }
+            backend?.Disconnect();
+            _ = Client;
         }
-        /// <summary>Call on the Unity main thread every frame, even outside the home scene.</summary>
         public void Tick()
         {
             if (_disposed) return;
-            string desired = IHomeSystem.sys == null ? "" : IHomeSystem.sys._channelId_k__BackingField.ToString();
-            if (desired != _desiredChannel)
-            {
-                _desiredChannel = desired; _joinedChannel = "";
-                Interlocked.Increment(ref _channelRevision); _retryAt = default;
-                ResetRoster();
-            }
-            for (int i = 0; i < 256 && _main.TryDequeue(out var action); i++)
-                try { action(); } catch (Exception e) { Log("事件处理失败：" + e.Message); }
-            ChatClient? client = _client;
-            if (client?.IsConnected != true || _channelBusy || DateTime.UtcNow < _retryAt || ChannelReady ||
-                (desired.Length == 0 && client.Channels.Count == 0)) return;
-            _channelBusy = true;
-            int generation = _generation, revision = ChannelRevision;
-            CancellationToken token = _connection?.Token ?? default;
-            _ = SyncChannel(client, desired, generation, revision, token);
+            _binding?.Backend.Tick();
+            _ = Client;
         }
-        private async Task SyncChannel(ChatClient client, string desired, int generation, int revision, CancellationToken token)
+        public void RefreshRoster() => _binding?.Backend.RefreshRoster();
+        public void Send(string text)
         {
-            bool locked = false;
-            try
-            {
-                await ChannelGate.WaitAsync(token).ConfigureAwait(false); locked = true;
-                if (!Current(generation, client) || revision != ChannelRevision) return;
-                foreach (string channel in client.Channels.ToArray())
-                    if (channel != desired) await client.LeaveAsync(channel, token).ConfigureAwait(false);
-                if (!Current(generation, client) || revision != ChannelRevision) return;
-                IReadOnlyList<string> members = Array.Empty<string>();
-                if (desired.Length > 0)
-                {
-                    if (!client.Channels.Contains(desired)) members = await client.JoinAsync(desired, token).ConfigureAwait(false);
-                    else members = (await client.ListAsync(token).ConfigureAwait(false)).FirstOrDefault(c => c.Name == desired)?.Members ?? Array.Empty<string>();
-                }
-                Queue(generation, () =>
-                {
-                    if (!Current(generation, client) || revision != ChannelRevision) return;
-                    _joinedChannel = desired;
-                    _channelBusy = false;
-                    RebuildRoster(members);
-                    if (desired.Length > 0)
-                    {
-                        Log("已连接，昵称：" + client.Nick + "；同步频道：" + desired);
-                        OnConnectionChanged?.Invoke(true, "频道已同步"); OnChannelReady?.Invoke();
-                    }
-                });
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception e) { Queue(generation, () => { if (revision == ChannelRevision) Log("频道同步失败：" + e.Message); }); }
-            finally
-            {
-                if (locked) ChannelGate.Release();
-                Queue(generation, () => { _channelBusy = false; _retryAt = DateTime.UtcNow.AddSeconds(revision == ChannelRevision ? 1 : 0); });
-            }
+            var binding = _binding;
+            if (binding == null) { Log("业务模块尚未就绪，无法发送"); return; }
+            binding.Backend.Send(text);
         }
-        internal void RefreshRoster() { _joinedChannel = ""; _retryAt = default; }
-        private static void ResetRoster() { if (NetPlayer.root != null) NetPlayer.Instance.reset(); }
-        private static void RebuildRoster(IReadOnlyList<string> members)
-        {
-            NetPlayer.Instance.reset();
-            foreach (string member in members.Distinct())
-            {
-                var go = new GameObject(member); go.transform.SetParent(NetPlayer.root.transform);
-                NetPlayer.Instance.players[member] = go;
-                NetPlayer.Instance.FollowplayersList.TryAdd(member, new());
-            }
-        }
-        public async void Send(string text)
-        {
-            var client = _client; int generation = _generation, revision = ChannelRevision;
-            if (client == null || !ChannelReady) { Log("频道尚未就绪，无法发送"); return; }
-            try
-            {
-                await ChannelGate.WaitAsync().ConfigureAwait(false);
-                try { if (Current(generation, client) && revision == ChannelRevision && ChannelReady) await client.SendAsync(_desiredChannel, text).ConfigureAwait(false); }
-                finally { ChannelGate.Release(); }
-            }
-            catch (Exception e) { Queue(generation, () => Log("发送失败：" + e.Message)); }
-        }
-        // Compatibility: subscriptions are controlled exclusively by the game's current channel.
-        public void Join(string channel) { Log("频道自动跟随游戏，无需手动加入"); }
-        public void Leave(string channel) { Log("频道自动跟随游戏；使用 net disconnect 断开"); }
+        public void Join(string channel) => Log("频道自动跟随游戏，无需手动加入");
+        public void Leave(string channel) => Log("频道自动跟随游戏；使用 net disconnect 断开");
         public void Dispose()
         {
-            lock (_state) { if (_disposed) return; _disposed = true; InvalidateConnection(); }
-            while (_main.TryDequeue(out _)) { }
+            IBusinessNetworkBackend? backend;
+            lock (_state) { if (_disposed) return; _wantConnected = false; backend = _binding?.Backend; }
+            if (backend != null) { DetachBackend(backend); backend.Dispose(); }
+            lock (_state) _disposed = true;
         }
     }
 }

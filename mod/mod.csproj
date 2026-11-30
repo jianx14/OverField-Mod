@@ -34,8 +34,9 @@
 			<HintPath>..\libs\Assembly-CSharp-firstpass.dll</HintPath>
 			<Private>false</Private>
 		</Reference>
-		<Compile Include="../服务器/Chat.Client/*.cs" Link="Chat/Client/%(Filename)%(Extension)" />
-		<Compile Include="../服务器/Chat.Protocol/*.cs" Link="Chat/Protocol/%(Filename)%(Extension)" />
+		<!-- Legacy typed API stays as a transport-free facade; Logic owns the real client. -->
+		<Compile Include="../服务器/Chat.Client/*.cs" Exclude="../服务器/Chat.Client/ChatClient.cs" Link="Chat/Client/%(Filename)%(Extension)" />
+		<Compile Include="../服务器/Chat.Protocol/*.cs" Exclude="../服务器/Chat.Protocol/LineReader.cs" Link="Chat/Protocol/%(Filename)%(Extension)" />
 		<Reference Include="Il2CppInterop.Common">
 			<HintPath>..\libs\Il2CppInterop.Common.dll</HintPath>
 			<Private>false</Private>

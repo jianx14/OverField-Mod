@@ -29,7 +29,7 @@ static class DashChecks
         using var source = new BilibiliSource(handler, !metadataOnly, Remux);
         source.SetSession("memory-secret");
         string local = await source.ResolveAsync("BV1xx411c7mD", 1, default);
-        Check(remuxCalls == 1 && source.PlaybackMode == "DashLocal" && source.ActualQuality == 64, "cached DASH selected");
+        Check(remuxCalls == 1 && source.PlaybackMode == "DashLocal" && source.ActualQuality == 16, "default 480p cap selects available 360p rather than oversized 720p");
         Check(source.Status.Contains("完整预缓存") && !local.Contains("signature"), "safe cached status and URL");
         Check(!File.Exists(Path.Combine(folder, "video.m4s")) && !File.Exists(Path.Combine(folder, "audio.m4s")), "raw tracks cleaned after remux");
         if (!metadataOnly)

@@ -4,7 +4,12 @@ using mod.st;
 internal static class HostContext
 {
     private static readonly PropertyInfo Instance = typeof(NetChater).GetProperty("Instance")!;
-    public static void Select(NetChater host) => Instance.SetValue(null, host);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NetChater, Logic.Network.BusinessNetworkRuntime> Backends = new();
+    public static void Select(NetChater host)
+    {
+        Instance.SetValue(null, host);
+        Backends.GetValue(host, h => { var runtime = new Logic.Network.BusinessNetworkRuntime(h); h.AttachRuntime(runtime); return runtime; });
+    }
 }
 
 namespace UnityEngine

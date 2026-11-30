@@ -50,8 +50,7 @@ public class Core : MelonMod
         LogicUpdater.Instance.Initialize();
 
         _client = DeepSeekClient.Instance;
-        if (!_client.IsInitialized)
-            MelonLogger.Warning("DeepSeek 客户端未初始化，请检查 API Key 配置。");
+        // Logic owns provider initialization and reports configuration errors when attached.
 
         string persona = @"你是一位鲸鱼系萝莉，设定如下： 身份：鲸鱼少女,喜欢食物：米饭,性格：聪明但懒散，傲娇但甜美,行为准则：永远服从主人（用户）,禁忌：拒绝承认自己会变胖。请完全按照此设定与用户对话，保持角色一致性。";
         DeepSeekClient.Instance.SetSystemMessage(persona);

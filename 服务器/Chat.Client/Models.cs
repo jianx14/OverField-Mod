@@ -1,6 +1,11 @@
 using System;
 
+#if LOGIC_NETWORK_TRANSPORT
+#nullable enable
+namespace Logic.Network.Transport
+#else
 namespace Chat.Client
+#endif
 {
     /// <summary>别人发到频道里的消息。</summary>
     public sealed class ChatMessage

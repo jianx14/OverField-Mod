@@ -14,9 +14,20 @@ internal static class Program
     }
     static int Main(string[] args)
     {
+        if (args.Contains("--sdk-contracts"))
+        {
+            using var a = AssemblyDefinition.ReadAssembly(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../libs/Assembly-CSharp.dll")));
+            foreach (var t in a.MainModule.Types.Where(t => t.Namespace == "Il2Cpp" && (t.Name.StartsWith("QuickSDK") || t.Name.StartsWith("BiliBili") || t.Name == "MainSDK" || t.BaseType?.FullName == "Il2Cpp.MainSDK")))
+            {
+                Console.WriteLine(t.FullName + " : " + t.BaseType);
+                foreach (var m in t.Methods.Where(m => new[] { "Init", "LoginSDK", "UploadRoleInfo", "OpenUserCenter", "LogoutSDK" }.Contains(m.Name))) Console.WriteLine(m.FullName);
+                foreach (var n in t.NestedTypes) { Console.WriteLine(n.FullName); foreach (var p in n.Properties) Console.WriteLine(p.FullName); }
+            }
+            return 0;
+        }
         try { Metadata(args.Length > 0 ? args[0] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../libs/Assembly-CSharp.dll"))); }
         catch (Exception e) { Check(false, "metadata inspection: " + e); }
-        try { Behavior(); }
+        try { GuardedHooks(); Channels(); Behavior(); }
         catch (Exception e) { Check(false, "behavior test exception: " + e); }
         Console.WriteLine($"RESULT {passed} passed, {failed} failed");
         return failed == 0 ? 0 : 1;
@@ -38,6 +49,13 @@ internal static class Program
             Check(found.Length == 1 && found[0].ReturnType.FullName == returns, $"metadata {type.FullName}.{name}({string.Join(",", parameters)}) -> {returns}");
         }
         var sdk = Type("Il2Cpp.MainSDK");
+        foreach (var name in new[] { "LoginSDK", "LogoutSDK", "OpenUserCenter", "UploadRoleInfo" })
+        {
+            var wrapper = sdk.Methods.Single(m => m.Name == name);
+            Check(!wrapper.IsAbstract && wrapper.HasBody && wrapper.Body.Instructions.Any(i =>
+                i.Operand is FieldReference f && f.Name.Contains("NativeMethodInfoPtr_" + name + "_") && f.Name.Contains("_Abstract_")),
+                "metadata native abstract declaration hidden by managed wrapper: " + name);
+        }
         Prop(sdk, "IsInit", true, "System.Boolean");
         foreach (var name in new[] { "SDKUid", "SDKToken", "SDKUserName" }) Prop(sdk, name, true, "System.String");
         Method(sdk, "OnLogoutDone", "System.Void");
@@ -64,9 +82,30 @@ internal static class Program
         // Reflection on QuickSDK also needs to see MainSDK's setters and callback.
         Check(quick.BaseType.FullName == sdk.FullName, "metadata QuickSDK_cn_win inherits MainSDK");
     }
+    static void GuardedHooks()
+    {
+        var harmony = new HarmonyLib.Harmony();
+        HarmonyLib.Harmony.Hooks.Clear();
+        NativeHookGuard.Available = m => m.Name != "OpenUserCenter";
+        try
+        {
+            AutoLogin.Install(harmony, () => Task.FromResult(new LocalLoginResult("u", "n", "t")), "taptap");
+            Check(!HarmonyLib.Harmony.Hooks.Keys.Any(k => k.EndsWith(".OpenUserCenter")), "unavailable optional SDK entry never reaches Harmony");
+            Check(!HarmonyLib.Harmony.Hooks.Keys.Any(k => k.StartsWith("Il2Cpp.MainSDK.")), "native abstract MainSDK wrappers not selected");
+            AutoLogin.Stop();
+            HarmonyLib.Harmony.Hooks.Clear();
+            NativeHookGuard.Available = m => m.Name != "OnStartGame";
+            bool refused = false;
+            try { AutoLogin.Install(harmony, () => Task.FromResult(new LocalLoginResult("u", "n", "t")), "taptap"); }
+            catch (InvalidOperationException) { refused = true; }
+            Check(refused && HarmonyLib.Harmony.Hooks.Count == 0, "unavailable mandatory entry stops install before any Harmony patch");
+        }
+        finally { NativeHookGuard.Available = _ => true; AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear(); }
+    }
     static void Reset()
     {
         AutoLogin.Stop();
+        HarmonyLib.Harmony.Hooks.Clear();
         foreach (var name in new[] { "_pending", "_ui" }) typeof(AutoLogin).GetField(name, StaticPrivate)!.SetValue(null, null);
         foreach (var name in new[] { "_applied", "_entered", "_entering" }) typeof(AutoLogin).GetField(name, StaticPrivate)!.SetValue(null, false);
         LocalLoginClient.Reset();
@@ -83,10 +122,67 @@ internal static class Program
     {
         if (!SpinWait.SpinUntil(() => LocalLoginClient.Calls == count, 5000)) throw new TimeoutException("Login did not begin");
     }
+    static Type? Resolve(string name) => typeof(Program).Assembly.GetType(name);
+    static void Channels()
+    {
+        foreach (var (sdk, channel) in new (Il2Cpp.MainSDK, string)[] {
+            (new Il2Cpp.QuickSDK_cn_win(), "taptap"), (new Il2Cpp.QuickSDK(), "bilibili"),
+            (new Il2Cpp.QuickSDK_Oversea_steam(), "steam") })
+        {
+            Reset();
+            AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear();
+            Il2Cpp.SDKHandler.Current.sdk = sdk;
+            // Exclude both TapTap SDK and iterator for every non-TapTap case.
+            Type? ChannelResolver(string n) => channel != "taptap" && n.StartsWith("Il2Cpp.QuickSDK_cn_win") ? null : Resolve(n);
+            AutoLogin.Install(new HarmonyLib.Harmony(), () => new LocalLoginClient("unused", "unused").LoginAsync(), ChannelResolver, channel);
+            if (sdk is Il2Cpp.ChannelSDK other) { other.Init(); other.LoginSDK(); other.UploadRoleInfo(new()); other.OpenUserCenter(); }
+            else { var tap = (Il2Cpp.QuickSDK_cn_win)sdk; var iterator = new Il2Cpp.QuickSDK_cn_win._Init_d__2 { __4__this = tap }; Check(!iterator.MoveNext(), "TapTap init coroutine bypass"); tap.LoginSDK(); tap.UploadRoleInfo(new()); tap.OpenUserCenter(); }
+            WaitCalls(1);
+            var ui = new Il2CppInutan.UILoginSystem { RegionInfo = new() }; ui.OnReady();
+            LocalLoginClient.Complete(new("fixture-user", "fixture-name", "fixture-ticket")); WaitPending(); AutoLogin.Tick();
+            Check(AutoLogin.DetectedChannel == channel && sdk.IsInit && ui.DoneCalls == 1 && ui.GatewayCalls == 1, $"{sdk.GetType().Name} init/login channel={channel}, callback and gateway");
+            Check(Il2Cpp.SDKHandler.Current.LastLoginSDKUID == "fixture-user", "LastLoginSDKUID applied");
+            if (sdk is Il2Cpp.ChannelSDK native)
+            {
+                native.LogoutSDK();
+                Check(native.NativeCalls == 0 && native.InitCalls == 1, $"{sdk.GetType().Name} native init allowed, login/role/usercenter/logout suppressed without TapTap SDK");
+            }
+            else { var tap = (Il2Cpp.QuickSDK_cn_win)sdk; tap.LogoutSDK(); Check(tap.NativeCalls == 0, "TapTap native hooks suppressed"); }
+            Check(sdk.LogoutCalls == 1 && sdk.SDKUid == "" && sdk.SDKToken == "" && sdk.SDKUserName == "" && Il2Cpp.SDKHandler.Current.LastLoginSDKUID == "", "logout clears all identity and calls game callback");
+        }
+        foreach (var helper in new Il2Cpp.BiliHelper[] { new Il2Cpp.BiliBiliSDK(), new Il2Cpp.BiliBiliSDKImpl() })
+        {
+            Reset(); AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear(); Il2Cpp.SDKHandler.Current.sdk = new Il2Cpp.QuickSDK();
+            AutoLogin.Install(new HarmonyLib.Harmony(), () => new LocalLoginClient("unused", "unused").LoginAsync(), Resolve, "bilibili");
+            helper.LoginSDK("synthetic-callback"); WaitCalls(1); helper.UploadRoleInfo(new()); helper.OpenUserCenter(); helper.LogoutSDK();
+            Check(helper.NativeCalls == 0 && Il2Cpp.SDKHandler.Current.sdk.LogoutCalls == 1, helper.GetType().Name + " parameterized login/role/usercenter/logout hooks use active MainSDK");
+        }
+        Reset(); Il2Cpp.SDKHandler.Current.sdk = new Il2Cpp.UnknownSDK();
+        var unknownUi = new Il2CppInutan.UILoginSystem { RegionInfo = new() }; unknownUi.OnReady(); AutoLogin.Tick();
+        Check(LocalLoginClient.Calls == 0 && unknownUi.DoneCalls == 0 && unknownUi.GatewayCalls == 0, "unknown SDK fails closed before authentication");
+        Reset(); AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear();
+        try { AutoLogin.Install(new HarmonyLib.Harmony(), () => Task.FromResult(new LocalLoginResult("x", "x", "x")), Resolve, "unknown"); Check(false, "unknown channel rejected"); }
+        catch (InvalidOperationException) { Check(HarmonyLib.Harmony.Hooks.Count == 0, "unknown channel rejected before hooks/authentication"); }
+        AutoLogin.Install(new HarmonyLib.Harmony(), () => new LocalLoginClient("unused", "unused").LoginAsync(), Resolve, "steam");
+        unknownUi = new() { RegionInfo = new() }; unknownUi.OnReady(); AutoLogin.Tick();
+        Check(LocalLoginClient.Calls == 0 && unknownUi.DoneCalls == 0 && AutoLogin.DetectedChannel == null, "Steam channel with TapTap SDK fails closed");
+        AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear();
+        try
+        {
+            AutoLogin.Install(new HarmonyLib.Harmony(), () => Task.FromResult(new LocalLoginResult("x", "x", "x")), n => n == "Il2Cpp.QuickSDK" ? typeof(Il2Cpp.BadSDK) : Resolve(n));
+            Check(false, "malformed optional hook rejected");
+        }
+        catch (InvalidOperationException) { Check(HarmonyLib.Harmony.Hooks.Count == 0, "malformed discovered hook fails before any patch"); }
+        Reset(); var pendingUi = new Il2CppInutan.UILoginSystem { RegionInfo = new() }; pendingUi.OnReady(); WaitCalls(1);
+        ((Il2Cpp.QuickSDK_cn_win)Il2Cpp.SDKHandler.Current.sdk).LogoutSDK();
+        LocalLoginClient.Complete(new("stale", "stale", "stale")); AutoLogin.Tick();
+        Check(pendingUi.DoneCalls == 0 && pendingUi.GatewayCalls == 0 && Il2Cpp.SDKHandler.Current.sdk.SDKUid == "", "logout discards pending authentication result");
+        AutoLogin.Stop();
+    }
     static void Behavior()
     {
         Reset();
-        Check(HarmonyLib.Harmony.Hooks.Count == 8, "all eight Harmony targets registered");
+        Check(HarmonyLib.Harmony.Hooks.Count >= 9, "common and discovered channel Harmony targets registered");
         Check(HarmonyLib.Harmony.Hooks.Values.Count(p => p.Postfix) == 1, "only OnReady uses postfix");
         var ui = new Il2CppInutan.UILoginSystem();
         ui.OnReady(); WaitCalls(1);

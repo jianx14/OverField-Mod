@@ -34,7 +34,7 @@ internal sealed class ScreenRelay(ServerOptions options, ChatHub hub)
             if(!session.Channels.ContainsKey(channel) || !hub.TryGet(channel,out ChannelRoom room) || !room.Contains(session.Id))
             { Error("not_in_channel","Join the screen channel first"); return true; }
             string action=p.GetString("action")??"";
-            string[] extra=action switch { "create"=>["placement"],"setVideo"=>["bvid","page"],"setLive"=>["roomId"],"seek"=>["positionMs"],"remove" or "play" or "pause" or "snapshot"=>[],_=>["!invalid"] };
+            string[] extra=action switch { "create"=>["placement"],"setVideo"=>["bvid","page"],"setLive"=>["roomId"],"seek"=>["positionMs"],"resize"=>["width"],"remove" or "play" or "pause" or "snapshot"=>[],_=>["!invalid"] };
             if(extra.Contains("!invalid") || p.Kind!=JsonKind.Object || p.PropertyNames.Any(k=>k!="id" && k!="channel" && k!="action" && !extra.Contains(k)))
             { Error("bad_screen","Unknown action/field; URLs and media payloads are forbidden"); return true; }
             if(!session.TryScreenBudget(TransferBudget.LineBytes(p.ToJson()))) { Error("rate_limited","Too many control messages"); return true; }
@@ -45,6 +45,9 @@ internal sealed class ScreenRelay(ServerOptions options, ChatHub hub)
             if(action!="create" && s.OwnerId!=session.SessionId) { Error("not_screen_owner","Only the creating connection controls this screen"); return true; }
             JsonValue placement=p["placement"];
             if(action=="create" && !ValidPlacement(placement)) { Error("bad_screen","Invalid placement: XYZ ±100000, yaw ±360, width 0.1..100"); return true; }
+            double? width=p["width"].AsDouble(); // AsDouble rejects nonnumeric and nonfinite JSON numbers.
+            if(action=="resize" && (width is null || !double.IsFinite(width.Value) || width<0.1 || width>100))
+            { Error("bad_screen","Width must be a finite number 0.1..100 world units"); return true; }
             string bvid=p.GetString("bvid")??"";
             long? page=p.GetInt64("page"), position=p.GetInt64("positionMs"), roomId=p.GetInt64("roomId");
             if(action=="setVideo" && (!Regex.IsMatch(bvid,"\\ABV[0-9A-Za-z]{10}\\z",RegexOptions.CultureInvariant) || page is null or <1 or >1000))
@@ -59,6 +62,7 @@ internal sealed class ScreenRelay(ServerOptions options, ChatHub hub)
             switch(action)
             {
                 case "create": next.OwnerId=session.SessionId; next.OwnerName=session.Nick; next.Placement=placement; break;
+                case "resize": next.Placement=JsonValue.Object(("x",s.Placement["x"]),("y",s.Placement["y"]),("z",s.Placement["z"]),("yaw",s.Placement["yaw"]),("width",JsonValue.Of(width!.Value))); break;
                 case "remove": next.Clear(); break;
                 case "setLive": next.LiveRoomId=roomId!.Value; next.Bvid=""; next.Page=1; next.PositionMs=0; next.Playing=true; break;
                 case "setVideo": next.LiveRoomId=0; next.Bvid=bvid; next.Page=(int)page!.Value; next.PositionMs=0; next.Playing=false; break;

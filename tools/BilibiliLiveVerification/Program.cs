@@ -11,6 +11,12 @@ static class Program
     static void Check(bool value, string message) { if (!value) throw new Exception(message); checks++; }
     static async Task Main(string[] args)
     {
+        string? compatibleRoom = args.FirstOrDefault(a => a.StartsWith("--compatible-room="))?.Substring(18);
+        if (compatibleRoom != null)
+        {
+            string executable = args.First(a => a.StartsWith("--ffmpeg=")).Substring(9);
+            await RealCompatibleVerification.Run(executable, long.Parse(compatibleRoom)); return;
+        }
         Check(LiveRoomInput.Parse("6") == 6 && LiveRoomInput.Parse("999999999999") == 999999999999, "room number and upper boundary");
         Check(LiveRoomInput.Parse(" https://live.bilibili.com/6?broadcast_type=0 ") == 6, "room URL with sharing query");
         foreach (string bad in new[] { "", "0", "-1", "1.5", "1e3", "1000000000000", "BV1GJ411x7h7", "http://live.bilibili.com/6", "https://live.bilibili.com.evil.test/6", "https://user@live.bilibili.com/6", "https://live.bilibili.com:444/6", "https://live.bilibili.com/6/7" })
@@ -41,7 +47,12 @@ static class Program
         using (var unsupported = new LiveSource(new Fixture { Codec = "hevc" }))
         { try { await unsupported.ResolveAsync(1, CancellationToken.None); throw new Exception("AVC required"); } catch (IOException) { checks++; } }
         Check(fixture.CredentialFree, "all requests credential free");
+        Check(fixture.Qualities.All(q => q == 80), "missing accept_qn keeps requested low quality without second request");
+        var qualityFixture = new Fixture { AcceptQn = new[] { 150, 250 } };
+        using (var low = new LiveSource(qualityFixture)) await low.ResolveAsync(1, CancellationToken.None);
+        Check(qualityFixture.Qualities.SequenceEqual(new[] { 80, 150 }), "unsupported80 retries lowest accepted quality once");
         Console.WriteLine("PASS offline API/security/cancellation: " + checks + " assertions");
+        checks += CompatibleBounds.Run();
         var ffmpeg = args.FirstOrDefault(a => a.StartsWith("--ffmpeg="))?.Substring(9);
         if (ffmpeg != null) await VerifyFfmpeg(ffmpeg);
         else Console.WriteLine("SKIP real FFmpeg: supply --ffmpeg=<absolute executable path>");
@@ -88,11 +99,12 @@ static class Program
     {
         BilibiliMediaTools.FfmpegPath = executable;
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-        foreach (var a in new[] { "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "5", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "10", "-c:a", "aac", "-f", "flv", "pipe:1" }) start.ArgumentList.Add(a);
+        foreach (var a in new[] { "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "50", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "10", "-c:a", "aac", "-f", "flv", "pipe:1" }) start.ArgumentList.Add(a);
         using var generator = Process.Start(start)!;
         var drain = generator.StandardError.ReadToEndAsync(); using var flv = new MemoryStream();
         await generator.StandardOutput.BaseStream.CopyToAsync(flv); await generator.WaitForExitAsync(); await drain;
         Check(generator.ExitCode == 0 && flv.Length > 1000, "synthetic FLV generation");
+        await VerifyCompatible(executable, flv.ToArray());
         var fixture = new Fixture { Flv = flv.ToArray() };
         using var live = new LiveSource(fixture); using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         string url = await live.ResolveAsync(1, timeout.Token);
@@ -135,6 +147,58 @@ static class Program
             Console.WriteLine("PASS FFmpeg lifecycle: " + action + " kills process and releases playback");
         }
     }
+    static async Task VerifyCompatible(string executable, byte[] flv)
+    {
+        foreach (string action in new[] { "cancel", "dispose", "replace" })
+        {
+            var fixture = new Fixture { Flv = flv, Hold = true };
+            using var live = new LiveSource(fixture);
+            using var cancel = new CancellationTokenSource();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            string url = await live.ResolveCompatibleAsync(1, cancel.Token).WaitAsync(timeout.Token);
+            Check(live.CompletedSegmentCount >= 1, "compatible resolve prebuffers a subsequent completed segment");
+            var buffered = new List<string>();
+            while (live.TryTakeNext(out string nextBuffered)) buffered.Add(nextBuffered);
+            Check(buffered.Count > 0 && buffered[0] != url, "compatible prebuffer is a later segment");
+            Check(!buffered.Contains(url, StringComparer.OrdinalIgnoreCase), "first compatible segment is not replayed");
+            using var http = new HttpClient();
+            byte[] bytes = await http.GetByteArrayAsync(url, timeout.Token);
+            string boxes = Encoding.Latin1.GetString(bytes);
+            Check(boxes.Contains("ftyp") && boxes.Contains("moov") && boxes.Contains("mdat") && !boxes.Contains("moof"), "sealed ordinary MP4 has moov/no fragments");
+            using var head = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, url), timeout.Token);
+            Check(head.Content.Headers.ContentLength == bytes.Length, "finite HEAD length");
+            var range = new HttpRequestMessage(HttpMethod.Get, url); range.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 31);
+            using var partial = await http.SendAsync(range, timeout.Token);
+            Check(partial.StatusCode == HttpStatusCode.PartialContent && (await partial.Content.ReadAsByteArrayAsync()).SequenceEqual(bytes.Take(32)), "range exact bytes");
+            var bad = new HttpRequestMessage(HttpMethod.Get, url); bad.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(bytes.Length + 1, null);
+            using var rejected = await http.SendAsync(bad, timeout.Token);
+            Check(rejected.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable, "invalid range416");
+            Check(!live.TryTakeNext(out string next) || next != url, "first segment not enqueued twice");
+            string path = Path.Combine(AppContext.BaseDirectory, "verify-live-" + Guid.NewGuid().ToString("N") + ".mp4");
+            await File.WriteAllBytesAsync(path, bytes);
+            try
+            {
+                var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
+                foreach (var a in new[] { "-hide_banner", "-loglevel", "error", "-i", path, "-f", "null", "-" }) start.ArgumentList.Add(a);
+                using var decoder = Process.Start(start)!; var e = decoder.StandardError.ReadToEndAsync(); var o = decoder.StandardOutput.ReadToEndAsync();
+                await decoder.WaitForExitAsync(timeout.Token); await e; await o; Check(decoder.ExitCode == 0, "real FFmpeg decodes closed compatibility segment");
+            }
+            finally { File.Delete(path); }
+            Check(fixture.SourceReads == 1 && fixture.CredentialFree, "compatible uses single credential-free guarded FLV proxy");
+            int pid = live.ActiveProcessId; Check(pid > 0, "compatible producer process alive");
+            using var child = Process.GetProcessById(pid);
+            if (action == "cancel") cancel.Cancel();
+            if (action == "dispose") live.Dispose();
+            if (action == "replace") await live.ResolveAsync(2, timeout.Token);
+            await child.WaitForExitAsync(timeout.Token);
+            for (int i = 0; i < 100 && live.ActiveProcessId != 0; i++) await Task.Delay(20, timeout.Token);
+            Check(live.ActiveProcessId == 0, "compatible process cleaned " + action);
+            string cache = Path.Combine(BilibiliPaths.DataDirectory!, "live-cache", new Uri(url).AbsolutePath.Split('/')[1]);
+            for (int i = 0; i < 100 && Directory.Exists(cache); i++) await Task.Delay(20, timeout.Token);
+            Check(!Directory.Exists(cache), "compatible cache removed " + action);
+            Console.WriteLine("PASS closed MP4 compatibility/range/decode/lifecycle " + action + " bytes=" + bytes.Length);
+        }
+    }
     sealed class HoldingStream : MemoryStream
     {
         public HoldingStream(byte[] bytes) : base(bytes) { }
@@ -148,6 +212,8 @@ static class Program
     sealed class Fixture : HttpMessageHandler
     {
         public bool Offline, Hold, CredentialFree = true;
+        public int[]? AcceptQn;
+        public readonly List<int> Qualities = new();
         public string Codec = "avc";
         public byte[]? Flv;
         public int SourceReads;
@@ -160,9 +226,10 @@ static class Program
                 SourceReads++;
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = Hold ? new StreamContent(new HoldingStream(Flv!)) : new ByteArrayContent(Flv ?? Array.Empty<byte>()) });
             }
+            if (path.EndsWith("getRoomPlayInfo")) Qualities.Add(int.Parse(request.RequestUri!.Query.Split('&').First(q => q.StartsWith("qn=")).Substring(3)));
             object data = path.EndsWith("room_init") ? new { room_id = 123, live_status = Offline ? 0 : 1 }
                 : path.EndsWith("get_info") ? new { title = "Fixture live" }
-                : new { playurl_info = new { playurl = new { stream = new[] { new { protocol_name = "http_stream", format = new[] { new { format_name = "flv", codec = new[] { new { codec_name = Codec, base_url = "/live.flv", url_info = new[] { new { host = "https://live.bilivideo.com", extra = "?secret=private" } } } } } } } } } } };
+                : new { playurl_info = new { playurl = new { stream = new[] { new { protocol_name = "http_stream", format = new[] { new { format_name = "flv", codec = new[] { new { codec_name = Codec, accept_qn = AcceptQn, base_url = "/live.flv", url_info = new[] { new { host = "https://live.bilivideo.com", extra = "?secret=private" } } } } } } } } } } };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JObject.FromObject(new { code = 0, data }).ToString()) });
         }
     }

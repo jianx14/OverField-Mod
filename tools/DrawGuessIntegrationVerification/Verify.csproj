@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net6.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net6.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
 <ItemGroup>
 <Compile Include="../../mod/st/NetChater.cs" Link="Host/NetChater.cs" />
 <Compile Include="../../mod/st/NetCommands.cs" Link="Host/NetCommands.cs" />
@@ -8,7 +8,14 @@
 <Compile Include="../../DrawGuessModule/ChannelSync.cs" Link="ChannelSync.cs" />
 <Compile Include="../../DrawGuessModule/Board*.cs" Exclude="../../DrawGuessModule/BoardRendering.cs" Link="%(Filename)%(Extension)" />
 <Compile Include="../../DrawGuessModule/Core/*.cs" Link="Core/%(Filename)%(Extension)" />
-<Compile Include="../../服务器/Chat.Client/*.cs" Link="Client/%(Filename)%(Extension)" />
+<Compile Include="../../服务器/Chat.Client/*.cs" Exclude="../../服务器/Chat.Client/ChatClient.cs" Link="Client/%(Filename)%(Extension)" />
+<Compile Include="../../mod/Network/*.cs" Link="Host/%(Filename)%(Extension)" />
+<Compile Include="../../Logic/Network/BusinessNetworkRuntime.cs" Link="Logic/BusinessNetworkRuntime.cs" />
+<Compile Include="*.cs" Exclude="NicknameRetryCheck.cs;BoardTransportCheck.cs" />
+<Compile Include="out/transport/*.cs" />
+<Compile Remove="NicknameRetryCheck.cs" />
+<Compile Remove="BoardTransportCheck.cs" />
+<Compile Include="out/checks/*.cs" />
 <Compile Include="../../服务器/Chat.Protocol/*.cs" Link="Protocol/%(Filename)%(Extension)" />
 <Reference Include="Newtonsoft.Json"><HintPath>../../libs/Newtonsoft.Json.dll</HintPath><Private>true</Private></Reference>
 </ItemGroup>

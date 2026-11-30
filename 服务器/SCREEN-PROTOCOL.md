@@ -14,6 +14,7 @@ await client.PlayScreenAsync(channel);
 await client.PauseScreenAsync(channel);
 await client.SeekScreenAsync(channel, positionMs: 12345); // 视频可跳转
 await client.SetScreenLiveAsync(channel, roomId: 123); // 切到直播并立即开播
+await client.ResizeScreenAsync(channel, width: 6.25); // 仅房主，保留坐标、朝向、视频/直播与播放进度
 await client.RemoveScreenAsync(channel);
 ScreenSnapshot state = await client.RequestScreenSnapshotAsync(channel);
 ```
@@ -29,6 +30,7 @@ ScreenSnapshot state = await client.RequestScreenSnapshotAsync(channel);
 | action | 额外字段 | 含义 |
 | --- | --- | --- |
 | create | placement: {x,y,z,yaw,width} | 创建者成为屏幕控制房主；频道已有屏幕则拒绝 |
+| resize | width: finite double (0.1..100 世界单位) | 仅改变 Placement.width；保留 XYZ/yaw、owner、视频/直播、播放状态和位置（允许自然时间推进），不 remove/create |
 | remove | 无 | 删除屏幕，发布递增版本墓碑 |
 | setVideo | bvid: string, page: integer | 选择视频，清空 LiveRoomId，位置归零并暂停 |
 | setLive | roomId: integer (1..999999999999) | 选择直播房间，清空 Bvid、Page=1、位置=0，立即播放 |
@@ -47,7 +49,7 @@ OK {"id":12,"screen":{...}}
 
 ## 权限、时间与资源限制
 
-- 必须已 HELLO、已加入目标频道。只有创建屏幕的连接能 remove/setVideo/setLive/play/pause/seek；其他频道成员仅能请求快照。一个频道最多一个屏幕，其他频道互不干扰。
+- 必须已 HELLO、已加入目标频道。只有创建屏幕的连接能 resize/remove/setVideo/setLive/play/pause/seek；其他频道成员仅能请求快照。一个频道最多一个屏幕，其他频道互不干扰。
 - 房主离开频道或断线时删除屏幕并广播墓碑，不自动移交权限。频道仍有人时，重新创建继续递增版本；空频道被回收后新频道生命周期从零开始。客户端离开频道或断线后应清理版本缓存。
 - `Version` 由服务器维护；快照请求不增加版本。客户端忽略低于已应用版本的快照；相同版本可用较新的 `ServerTimeMs` 刷新播放位置。事件与请求返回可能表示同一次变化。
 - `ServerTimeMs` 为快照创建时的 UTC Unix 毫秒；`PositionMs` 为该时刻播放位置。服务器内部用单调时钟推进，避免系统时间调整改变播放位置。播放中客户端可按估计服务器时间推算当前位置，并通过快照修正；暂停时保持 PositionMs。
@@ -60,14 +62,14 @@ OK {"id":12,"screen":{...}}
 
 ```powershell
 # 独立输出，不与宿主或模块构建共享 bin/obj
-dotnet build 服务器/Chat.Demo/Chat.Demo.csproj -c Release --artifacts-path artifacts/LiveProtocol/build -m:1 -p:UseSharedCompilation=false
-powershell -NoProfile -ExecutionPolicy Bypass -File 服务器/tools/publish-screen-server.ps1 -OutputDirectory artifacts/LiveProtocol/release -ArtifactsDirectory artifacts/LiveProtocol/publish-build
+dotnet build 服务器/Chat.Demo/Chat.Demo.csproj -c Release --artifacts-path artifacts/ScreenSizeProtocol/build -m:1 -p:UseSharedCompilation=false
+powershell -NoProfile -ExecutionPolicy Bypass -File 服务器/tools/publish-screen-server.ps1 -OutputDirectory artifacts/ScreenSizeProtocol/release -ArtifactsDirectory artifacts/ScreenSizeProtocol/build
 # 确认端口空闲后，单独终端运行仅用于测试的实例：
-dotnet artifacts/LiveProtocol/release/Chat.Server.dll --host 127.0.0.1 --port 19187 --heartbeat 1 --timeout 3
+dotnet artifacts/ScreenSizeProtocol/release/Chat.Server.dll --host 127.0.0.1 --port 19187 --heartbeat 1 --timeout 3
 # 客户端验证：
-dotnet artifacts/LiveProtocol/build/bin/Chat.Demo/release/Chat.Demo.dll --host 127.0.0.1 --port 19187 --smoke-screen
-dotnet artifacts/LiveProtocol/build/bin/Chat.Demo/release/Chat.Demo.dll --host 127.0.0.1 --port 19187 --smoke
-dotnet artifacts/LiveProtocol/build/bin/Chat.Demo/release/Chat.Demo.dll --host 127.0.0.1 --port 19187 --smoke-game
+dotnet artifacts/ScreenSizeProtocol/build/bin/Chat.Demo/release/Chat.Demo.dll --host 127.0.0.1 --port 19187 --smoke-screen
+dotnet artifacts/ScreenSizeProtocol/build/bin/Chat.Demo/release/Chat.Demo.dll --host 127.0.0.1 --port 19187 --smoke
+dotnet artifacts/ScreenSizeProtocol/build/bin/Chat.Demo/release/Chat.Demo.dll --host 127.0.0.1 --port 19187 --smoke-game
 ```
 
-已执行结果（1.2.0-screen-live）：Screen 64/64，普通聊天 19/19，游戏协议 26/26，最终退出码均为 0。日志位于 `artifacts/LiveProtocol/{screen,chat,game}-smoke.log`。Screen 覆盖原有视频、权限、频道隔离及限流，并新增直播房间上下界、缺失/非法类型/溢出、额外字段与 URL/媒体拒绝、video/live 互切、直播立即播放、pause/play 位置恒零、seek 明确拒绝且不改版本、真正晚加入快照、直播房主离开/断线清理。客户端 netstandard2.0、Demo/服务器 net9.0 隔离构建通过。仅启动本机独立端口的测试进程并在 finally 按自身 PID 清理，未部署、启动或重启现有服务器。
+已执行结果（1.3.0-screen-size）：Screen 90/90，普通聊天 19/19，游戏协议 26/26，最终退出码均为 0。日志位于 `artifacts/ScreenSizeProtocol/{screen,chat,game}-smoke.log`。新增 resize 覆盖 owner 成功、频道广播、访客拒绝且版本不变、0.1/100 边界、暂停/播放中的 VOD 与直播状态保留、真正晚加入的宽度和完整快照一致；原始 TCP 验证缺失/null/字符串/bool/对象/超界/正负非有限 width 和额外字段全部拒绝且 width、媒体状态和 version 不变。保留原有视频、直播、权限、频道隔离、限流、房主离开/断线清理覆盖。客户端 netstandard2.0、Demo/服务器 net9.0 隔离构建通过。发布位于 `artifacts/ScreenSizeProtocol/release`，清单 SHA256 全部核验通过。测试自动分配本机端口 46383，仅启动自己的测试进程并在 finally 按自身 PID 清理（记录见 `artifacts/ScreenSizeProtocol/test-process.log`），未部署、启动或重启现有服务器。

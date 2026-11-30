@@ -22,6 +22,7 @@ try
     checks+=await BoardRuntimeCheck.Run(port);
     checks+=await ChannelRuntimeCheck.Run(port);
     checks+=await HostSharingCheck.Run(port);
+    checks+=await NetworkReloadCheck.Run(port);
     Console.WriteLine($"RUNTIME INTEGRATION: {checks} checks passed");
 }
 finally{if(!process.HasExited){process.Kill(true);await process.WaitForExitAsync();}}

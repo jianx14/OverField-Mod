@@ -77,7 +77,7 @@ public sealed class OFSFClient : IDisposable
             ValidateUsername(username);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            using var doc = await PostAsync("/local/v1/accounts/challenge", new { username, purpose = registering ? "register" : "login" }, timeout.Token).ConfigureAwait(false);
+            using var doc = await PostAsync("/local/v1/accounts/challenge", new { username, purpose = registering ? "register" : "login" }, timeout.Token, registering).ConfigureAwait(false);
             var root = doc.RootElement;
             string id = Required(root, "challenge_id"), image = Required(root, "image_png");
             if (!Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{32}\z") || image.Length > 120000 ||
@@ -294,7 +294,7 @@ public sealed class OFSFClient : IDisposable
         }
     }
 
-    private async Task<JsonDocument> PostAsync(string path, object payload, CancellationToken ct)
+    private async Task<JsonDocument> PostAsync(string path, object payload, CancellationToken ct, bool registrationChallenge = false)
     {
         // HttpClient provides bounded HTTP/1 parsing (including chunked responses). The connection
         // callback supplies an already authenticated TLS stream with the OF-SF routing prefix.
@@ -323,14 +323,17 @@ public sealed class OFSFClient : IDisposable
             if (registrationFlow)
             {
                 // Status-only allowlist: never inspect or forward an error response body.
+                bool forRegistration = registering || registrationChallenge;
                 string message = (int)response.StatusCode switch
                 {
-                    400 => "OF-SF registration details or captcha are invalid. Request a new captcha and check your entries.",
-                    403 => "OF-SF public registration is closed or unavailable.",
+                    400 => "OF-SF account details or captcha are invalid. Request a new captcha and check your entries.",
+                    403 => forRegistration
+                        ? "OF-SF registration request refused. Public registration may be closed; check the service and secure connection."
+                        : "OF-SF login captcha request refused. Check the service and secure connection.",
                     409 => "OF-SF account name is already taken. Choose another name or use your existing credentials.",
-                    428 => "OF-SF registration requires a new captcha.",
-                    429 => "OF-SF registration is rate limited. Wait before trying again.",
-                    _ => "OF-SF registration service refused the request. Keep your credentials and check account status before retrying."
+                    428 => "OF-SF account operation requires a new captcha.",
+                    429 => "OF-SF account operation is rate limited. Wait before trying again.",
+                    _ => "OF-SF account service refused the request. Keep your credentials and check account status before retrying."
                 };
                 throw RegistrationError(message);
             }

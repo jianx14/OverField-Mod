@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework><AssemblyName>BilibiliScreenModule</AssemblyName>
-    <Version>1.4.0</Version><ModuleId>bilibili_screen</ModuleId><ModulePriority>100</ModulePriority>
+    <Version>1.5.2</Version><ModuleId>bilibili_screen</ModuleId><ModulePriority>100</ModulePriority>
     <ModuleNotes>频道世界屏幕，客户端直连 B 站，同步播放控制</ModuleNotes>
     <PlatformTarget>x64</PlatformTarget><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
     <GenerateDependencyFile>false</GenerateDependencyFile><CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies><ProduceReferenceAssembly>false</ProduceReferenceAssembly>

@@ -3,7 +3,7 @@ using System.Text.Json;
 using HarmonyLib;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(OverField.PrivateServer.PrivateServerMod), "OverField Local Server Redirect", "0.7.0", "Local")]
+[assembly: MelonInfo(typeof(OverField.PrivateServer.PrivateServerMod), "OverField Local Server Redirect", "0.8.1", "Local")]
 [assembly: MelonPlatformDomain(MelonPlatformDomainAttribute.CompatibleDomains.IL2CPP)]
 
 namespace OverField.PrivateServer;
@@ -85,7 +85,7 @@ public sealed class PrivateServerMod : MelonMod
                 settings.GatewayHost = "127.0.0.1";
                 settings.GatewayPort = checked((ushort)port);
                 settings.LogPort = 9; // No remote telemetry transport in direct mode.
-                MelonLogger.Msg("[PrivateServer] OFSFDirect active: independent account login and verified TLS gateway.");
+                MelonLogger.Msg("[PrivateServer] OFSFDirect preparing: local dispatch and verified TLS gateway initialized.");
             }
             if (settings.DisableGuides)
             {
@@ -129,6 +129,12 @@ public sealed class PrivateServerMod : MelonMod
                     .ToArray() ?? Array.Empty<MethodInfo>();
                 foreach (var method in methods)
                 {
+                    if (!NativeHookGuard.CanPatch(method))
+                    {
+                        MelonLogger.Warning($"[PrivateServer] Skipping unavailable native HTTP target: {item.Item1}.{item.Item2}");
+                        continue;
+                    }
+                    MelonLogger.Msg($"[PrivateServer] Installing HTTP hook: {item.Item1}.{item.Item2}");
                     try { HarmonyInstance.Patch(method, prefix: prefix); count++; }
                     catch (Exception e) { MelonLogger.Warning($"[PrivateServer] Patch failed: {item.Item1}.{item.Item2}: {e.GetType().Name}"); }
                 }
@@ -143,10 +149,18 @@ public sealed class PrivateServerMod : MelonMod
                     null, new[] { typeof(string), typeof(ushort) }, null)
                     ?? throw new MissingMethodException(networkType.FullName, name);
                 var handler = name.Contains("Log") ? nameof(RewriteLogGateway) : nameof(RewriteGateway);
+                NativeHookGuard.RequirePatchable(method);
+                MelonLogger.Msg($"[PrivateServer] Installing gateway hook: {networkType.FullName}.{name}");
                 HarmonyInstance.Patch(method, prefix: new HarmonyMethod(typeof(PrivateServerMod).GetMethod(handler, BindingFlags.Static | BindingFlags.NonPublic)!));
                 tcpHooks++;
             }
-            if (direct) AutoLogin.Install(HarmonyInstance, () => _accountSetup!.LoginAsync());
+            if (direct)
+            {
+                AutoLogin.Install(HarmonyInstance, () => _accountSetup!.LoginAsync(), _dispatch!.ChannelName);
+                if (_dispatch.ChannelName == "steam")
+                    OFSFSteamConfig.Install(_dispatch.BaseUrl, _dispatch.ProgramBuild);
+                MelonLogger.Msg("[PrivateServer] OFSFDirect active: " + _dispatch.ChannelName + " (" + _dispatch.ProgramBuild + "); SDK hooks and local dispatch ready.");
+            }
             else if (settings.AutoLogin)
                 AutoLogin.Install(HarmonyInstance, settings.BaseUrl,
                     Path.Combine(Path.GetDirectoryName(path)!, "private-server-account.json"));

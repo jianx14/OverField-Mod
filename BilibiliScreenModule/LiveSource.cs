@@ -17,7 +17,7 @@ namespace BilibiliScreenModule
     /// <summary>Client-only live FLV to fragmented MP4 bridge. Keep alive while VideoPlayer uses its URL.
     /// No credentials, remote playlist, signed URL, or unbounded disk cache reaches the player.
     /// Each GET starts at the live edge. Dispose, cancellation and a new resolve stop the old playback.</summary>
-    public sealed class LiveSource : IDisposable
+    public sealed partial class LiveSource : IDisposable
     {
         private readonly HttpClient http;
         private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
@@ -113,7 +113,14 @@ namespace BilibiliScreenModule
                 try { title = (string?)(await ApiAsync("room/v1/Room/get_info?room_id=" + real, deadline.Token).ConfigureAwait(false))["title"] ?? ""; }
                 catch (OperationCanceledException) { throw; }
                 catch { title = "Live " + real; }
-                var data = await ApiAsync("xlive/web-room/v2/index/getRoomPlayInfo?room_id=" + real + "&protocol=0,1&format=0,1,2&codec=0&qn=150&platform=web&ptype=8", deadline.Token).ConfigureAwait(false);
+                int quality = 80;
+                var data = await ApiAsync("xlive/web-room/v2/index/getRoomPlayInfo?room_id=" + real + "&protocol=0,1&format=0,1,2&codec=0&qn=" + quality.ToString(CultureInfo.InvariantCulture) + "&platform=web&ptype=8", deadline.Token).ConfigureAwait(false);
+                var accepted = AcceptedQualities(data);
+                if (accepted.Count > 0 && !accepted.Contains(quality))
+                {
+                    quality = accepted.Min();
+                    data = await ApiAsync("xlive/web-room/v2/index/getRoomPlayInfo?room_id=" + real + "&protocol=0,1&format=0,1,2&codec=0&qn=" + quality.ToString(CultureInfo.InvariantCulture) + "&platform=web&ptype=8", deadline.Token).ConfigureAwait(false);
+                }
                 var selected = SelectFlv(data);
                 if (selected == null) throw new IOException("No supported AVC HTTP FLV stream.");
                 lock (gate)
@@ -131,6 +138,13 @@ namespace BilibiliScreenModule
             { error = "该直播间当前未开播（含轮播状态），开播后可重连"; status = "Offline"; throw new IOException(error); }
             catch { error = "直播连接失败：网络不可用或没有受支持的 AVC 直播流"; status = "Error"; throw new IOException(error); }
             finally { resolveGate.Release(); }
+        }
+        internal static IReadOnlyList<int> AcceptedQualities(JToken data)
+        {
+            var result = new List<int>();
+            foreach (var token in data.SelectTokens("playurl_info.playurl.accept_qn[*]").Concat(data.SelectTokens("playurl_info.playurl.stream[*].format[*].codec[*].accept_qn[*]")))
+                if (token.Type == JTokenType.Integer && (int)token! > 0) result.Add((int)token!);
+            return result.Distinct().OrderBy(value => value).ToArray();
         }
         internal static Uri? SelectFlv(JToken data)
         {
@@ -214,12 +228,25 @@ namespace BilibiliScreenModule
                     || !IPAddress.IsLoopback(((IPEndPoint)socket.Client.RemoteEndPoint!).Address)) { await Reply(network, 403, lifetime.Token); return; }
                 string key; Uri? source; CancellationToken sessionToken;
                 lock (gate) { key = capability; source = upstream; sessionToken = session?.Token ?? lifetime.Token; }
-                if (key.Length == 0 || sessionToken.IsCancellationRequested || (first[1] != "/" + key + "/live.mp4" && first[1] != "/" + key + "/source.flv"))
+                bool liveRoute = first[1] == "/" + key + "/live.mp4";
+                bool sourceRoute = first[1] == "/" + key + "/source.flv";
+                string segmentPrefix = "/" + key + "/segment/";
+                bool segmentRoute = first[1].StartsWith(segmentPrefix, StringComparison.Ordinal);
+                if (key.Length == 0 || sessionToken.IsCancellationRequested || (!liveRoute && !sourceRoute && !segmentRoute))
                 { await Reply(network, 404, lifetime.Token); return; }
-                if (first[0] == "HEAD") { await Header(network, first[1].EndsWith(".flv", StringComparison.Ordinal) ? "video/x-flv" : "video/mp4", sessionToken); return; }
-                if (first[1].EndsWith("/source.flv", StringComparison.Ordinal))
+                if (segmentRoute)
                 {
-                    CancellationTokenSource? active; lock (gate) active = playback;
+                    string name = first[1].Substring(segmentPrefix.Length);
+                    if (name.Length == 0 || name != Path.GetFileName(name) || !name.EndsWith(".mp4", StringComparison.Ordinal)) { await Reply(network, 404, lifetime.Token); return; }
+                    string? directory; lock (compatibleGate) directory = compatibleDirectory;
+                    string path = directory == null ? "" : Path.Combine(directory, name);
+                    if (directory == null || !File.Exists(path)) { await Reply(network, 404, lifetime.Token); return; }
+                    await ServeSegmentAsync(network, path, first[0] == "HEAD", lines.FirstOrDefault(s => s.StartsWith("Range:", StringComparison.OrdinalIgnoreCase)), sessionToken).ConfigureAwait(false); return;
+                }
+                if (first[0] == "HEAD") { await Header(network, sourceRoute ? "video/x-flv" : "video/mp4", sessionToken); return; }
+                if (sourceRoute)
+                {
+                    CancellationTokenSource? active; lock (gate) active = playback ?? compatibleSession;
                     if (active == null || !sourceSlot.Wait(0)) { await Reply(network, 409, sessionToken); return; }
                     try { await ProxyAsync(network, source!, active.Token).ConfigureAwait(false); }
                     finally { sourceSlot.Release(); }
@@ -235,6 +262,52 @@ namespace BilibiliScreenModule
             }
             catch { /* Failed requests are closed; no signed URLs or raw network/process exceptions are logged. */ }
             finally { connections.Release(); }
+        }
+        private static async Task ServeSegmentAsync(Stream target, string path, bool head, string? range, CancellationToken token)
+        {
+            try
+            {
+                using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, true);
+                long start = 0, end = input.Length - 1;
+                bool partial = range != null;
+                bool valid = true;
+                if (partial)
+                {
+                    string value = range!.Substring(6).Trim();
+                    string[] parts = value.StartsWith("bytes=", StringComparison.Ordinal) ? value.Substring(6).Split('-') : Array.Empty<string>();
+                    valid = parts.Length == 2;
+                    if (valid && parts[0].Length == 0)
+                    {
+                        valid = long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out long suffix) && suffix > 0;
+                        if (valid) start = Math.Max(0, input.Length - suffix);
+                    }
+                    else if (valid)
+                    {
+                        valid = long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out start);
+                        if (parts[1].Length > 0) valid &= long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out end);
+                        end = Math.Min(end, input.Length - 1);
+                    }
+                    valid &= start >= 0 && start < input.Length && end >= start;
+                }
+                if (!valid)
+                {
+                    await WriteAsync(target, Encoding.ASCII.GetBytes("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + input.Length + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), token).ConfigureAwait(false); return;
+                }
+                long remaining = end - start + 1;
+                string header = "HTTP/1.1 " + (partial ? "206 Partial Content" : "200 OK") + "\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: " + remaining.ToString(CultureInfo.InvariantCulture) + "\r\n" +
+                    (partial ? "Content-Range: bytes " + start + "-" + end + "/" + input.Length + "\r\n" : "") + "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+                await WriteAsync(target, Encoding.ASCII.GetBytes(header), token).ConfigureAwait(false);
+                if (head) return;
+                input.Position = start;
+                byte[] buffer = new byte[65536];
+                while (remaining > 0)
+                {
+                    int n = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining)), token).ConfigureAwait(false);
+                    if (n == 0) break;
+                    await WriteAsync(target, buffer.AsMemory(0, n), token).ConfigureAwait(false); remaining -= n;
+                }
+            }
+            catch (FileNotFoundException) { await Reply(target, 404, token).ConfigureAwait(false); }
         }
         private async Task ProxyAsync(Stream target, Uri uri, CancellationToken token)
         {
@@ -318,6 +391,7 @@ namespace BilibiliScreenModule
         public void Dispose()
         {
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            StopCompatible();
             lifetime.Cancel(); listener.Stop();
             lock (gate) { session?.Cancel(); playback?.Cancel(); }
             http.Dispose();

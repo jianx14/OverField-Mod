@@ -399,6 +399,7 @@ namespace ModLoader
 
             if (!versionNewer && !hashChanged && state.Loaded)
             {
+                if (EnableCache) RepairCachedMetadata(remote);
                 if (LogVerbose)
                     MelonLogger.Msg($"[Updater] {remote.Id}: 已是最新 ({localVer})");
                 return false;
@@ -502,6 +503,7 @@ namespace ModLoader
                 if (existing != null)
                 {
                     existing.Version = remote.Version;
+                    existing.Url = remote.Url;
                     existing.Hash = remote.Hash;
                     existing.Priority = remote.Priority;
                     existing.Enabled = remote.Enabled;
@@ -512,6 +514,7 @@ namespace ModLoader
                     {
                         Id = remote.Id,
                         Version = remote.Version,
+                        Url = remote.Url,
                         Hash = remote.Hash,
                         Priority = remote.Priority,
                         Enabled = remote.Enabled
@@ -535,6 +538,27 @@ namespace ModLoader
             }
         }
 
+
+        private void RepairCachedMetadata(RemoteModuleInfo remote)
+        {
+            try
+            {
+                if (!File.Exists(ManifestCachePath)) return;
+                string json = File.ReadAllText(ManifestCachePath);
+                var manifest = JsonConvert.DeserializeObject<ModuleManifest>(json);
+                var cached = manifest?.Modules?.Find(x => x != null && x.Id == remote.Id);
+                if (cached == null || string.Equals(cached.Url, remote.Url, StringComparison.Ordinal)) return;
+                cached.Url = remote.Url;
+                string updated = JsonConvert.SerializeObject(manifest, Formatting.Indented);
+                string temp = ManifestCachePath + ".tmp";
+                File.WriteAllText(temp, updated);
+                File.Move(temp, ManifestCachePath, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                if (LogVerbose) MelonLogger.Warning($"[Updater] 修复 {remote.Id} 缓存清单 URL 失败: {ex.Message}");
+            }
+        }
 
         // ================================================================
         //  ★ TCP 客户端核心

@@ -8,7 +8,7 @@ using mod.st;
 using UnityEngine;
 
 namespace BilibiliScreenModule;
-internal sealed class ScreenRuntime : IDisposable
+internal sealed partial class ScreenRuntime : IDisposable
 {
     private readonly NetChater _network = NetChater.Instance;
     private readonly ConcurrentQueue<Action> _queue = new();
@@ -47,29 +47,8 @@ internal sealed class ScreenRuntime : IDisposable
     private int _timelineControl;
     private bool _advanced, _autoPlaylist;
     private readonly PlaylistPlayback _playlistPlayback = new();
-    private int PlaylistIndex
-    {
-        get
-        {
-            if (_source == null || _state == null) return -1;
-            for (int i = 0; i < _source.Playlist.Count; i++)
-                if (_source.Playlist[i].Bvid == _state.Bvid && _source.Playlist[i].Page == _state.Page) return i;
-            return -1;
-        }
-    }
-    private void AdvancePlaylist()
-    {
-        int index = PlaylistIndex;
-        if (!Owner || _busy || _source == null || index < 0 || index + 1 >= _source.Playlist.Count) return;
-        var next = _source.Playlist[index + 1];
-        int epoch = _epoch;
-        Send((c, ch, t) => c.SetScreenVideoAsync(ch, next.Bvid, next.Page, t), () =>
-        {
-            // setVideo resets playback on the server. Never resume a replaced room/video.
-            if (epoch == _epoch && Owner && _state?.Bvid == next.Bvid && _state.Page == next.Page && !_state.IsPlaying)
-                Send((c, ch, t) => c.PlayScreenAsync(ch, t));
-        });
-    }
+    private int PlaylistIndex => CurrentPlaylistIndex;
+    private void AdvancePlaylist() => StepPlaylist(1);
     private double KnownDuration => IsLive ? 0 : TimelineInteraction.ValidDuration(_source?.DurationSeconds ?? 0) is var metadata && metadata > 0
         ? metadata : _source?.IsStreaming == true ? 0 : TimelineInteraction.ValidDuration(_screen.Duration);
     private void CancelTimeline()
@@ -90,8 +69,8 @@ internal sealed class ScreenRuntime : IDisposable
         });
     }
     private double _positionAtReceipt;
-    private int _quality = 64;
-    private string _qualityInfo = "尚未加载 · 默认优先720p";
+    private int _quality = 32;
+    private string _qualityInfo = "尚未加载 · 默认优先480p";
     private void ChangeQuality(int quality)
     {
         if (_quality == quality) return;
@@ -104,9 +83,10 @@ internal sealed class ScreenRuntime : IDisposable
 
     public void Start()
     {
-        if (typeof(ChatClient).GetMethod("SetScreenLiveAsync") == null || typeof(ScreenSnapshot).GetProperty("LiveRoomId") == null)
-            throw new InvalidOperationException("直播版需要更新宿主 mod.dll 并重启游戏，同时部署新版频道服务器；仅热更新模块不足以升级直播协议");
+        if (typeof(ChatClient).GetMethod("SetScreenLiveAsync") == null || typeof(ChatClient).GetMethod("ResizeScreenAsync") == null || typeof(ScreenSnapshot).GetProperty("LiveRoomId") == null)
+            throw new InvalidOperationException("屏幕同步缩放版需要更新宿主 mod.dll 并重启游戏，同时部署1.3.0-screen-size频道服务器；仅热更新模块不足以升级协议");
         _auth.Reload();
+        StartPlaylist();
         TipMsgCore.Tip_actions += OnChat;
         MelonEvents.OnGUI.Subscribe(Draw);
         Notice(_notice);
@@ -126,9 +106,12 @@ internal sealed class ScreenRuntime : IDisposable
     public void Update()
     {
         if (_disposed) return;
+        for (int i = 0; i < 16 && _metadataQueue.TryDequeue(out var metadataAction); i++)
+            try { metadataAction(); } catch (Exception e) { _metadataBusy = false; _playlistStatus = e.Message; }
+        if (!Application.isFocused) CancelWindowDrag();
         if (!ReferenceEquals(_client, _network.Client) || _channelRevision != _network.ChannelRevision)
         {
-            Detach(); _epoch++; _autoPlaylist = false; _playlistPlayback.Reset(); ResetVideo(); _state = null; _busy = false; _unsupported = false;
+            Detach(); _epoch++; ResetPlaylistChannel(); ResetVideo(); _state = null; _busy = false; _unsupported = false;
             _channelRevision = _network.ChannelRevision; _channel = _network.DesiredChannel;
             _client = _network.Client;
             if (_client != null)
@@ -193,9 +176,9 @@ internal sealed class ScreenRuntime : IDisposable
             }
         }
         int playlistIndex = PlaylistIndex;
-        if (_autoPlaylist && !_timeline.Active && _playlistPlayback.TryAdvance(_videoKey, Owner, _state?.IsPlaying == true,
+        if (_autoPlaylist && !_timeline.Active && _playlistPlayback.TryAdvance(_videoKey + ":queue:" + PlaylistIndex, Owner, _state?.IsPlaying == true,
             _busy, _loading || !_opened, _screen.HasFrame, KnownDuration, TargetPosition, _screen.Position,
-            playlistIndex >= 0 && playlistIndex + 1 < (_source?.Playlist.Count ?? 0))) AdvancePlaylist();
+            playlistIndex >= 0 && playlistIndex + 1 < ActivePlaylist.Count)) AdvancePlaylist();
         if (_timeline.Active && (!Application.isFocused || !Owner || !_timeline.Validate(Owner, KnownDuration, _videoEpoch))) CancelTimeline();
         if (_visible && Input.GetKeyDown(KeyCode.Escape)) Hide();
     }
@@ -214,7 +197,11 @@ internal sealed class ScreenRuntime : IDisposable
         if (changedTimeline && !IsLive) RequestSeekIndex("频道进度已跳转，正在生成完整缓存与跳转索引");
         bool wasPlaying = _state?.IsPlaying == true;
         if (_state?.OwnerId != state.OwnerId) { _autoPlaylist = false; _playlistPlayback.Reset(); }
+        if (_state?.Placement?.Width != state.Placement?.Width && state.Placement != null)
+            _screenWidthInput = state.Placement.Width.ToString("0.##", CultureInfo.InvariantCulture);
+        ObservePlaylistState(state);
         _state = state;
+        MatchPlaylistCursor();
         _receivedAt = Time.unscaledTime;
         _positionAtReceipt = position;
         if (!state.Exists) { ResetVideo(); return; }
@@ -250,15 +237,19 @@ internal sealed class ScreenRuntime : IDisposable
         {
             try
             {
-                string url = await source.ResolveAsync(room, token);
+                string url = await source.ResolveCompatibleAsync(room, token);
                 Enqueue(epoch, () =>
                 {
                     if (generation != _videoEpoch) return;
-                    _loading = false;
-                    _screen.Open(url, true); _opened = true; _frameReported = false;
-                    _streamPosition = 0; _streamProgressAt = Time.unscaledTime;
-                    _qualityInfo = "直播 AVC · 自动兼容画质";
-                    Notice("直播连接中：" + source.Title + "；各玩家延迟可能不同");
+                    try
+                    {
+                        _screen.Open(url, true); _opened = true; _frameReported = false;
+                        _loading = false;
+                        _streamPosition = 0; _streamProgressAt = Time.unscaledTime;
+                        _qualityInfo = "直播 AVC · 完整MP4分段兼容";
+                        Notice("直播连接中：" + source.Title + "；兼容缓冲会增加延迟");
+                    }
+                    catch { ScheduleLiveRetry("本机直播播放器打开失败"); }
                 });
             }
             catch (Exception e)
@@ -290,6 +281,21 @@ internal sealed class ScreenRuntime : IDisposable
             if (!_screen.Preparing) ScheduleLiveRetry("本机直播解码准备超时");
             return;
         }
+        try
+        {
+            if (!_screen.LiveSegmentQueued && _live?.TryTakeNext(out string next) == true)
+                _screen.QueueLiveSegment(next);
+            if (_screen.Ended)
+            {
+                if (_screen.AdvanceLiveSegment())
+                {
+                    _streamPosition = 0; _streamProgressAt = Time.unscaledTime;
+                }
+                else if (Time.unscaledTime - _streamProgressAt > 30) ScheduleLiveRetry("直播分段等待超过30秒");
+                return;
+            }
+        }
+        catch { ScheduleLiveRetry("本机直播分段切换失败"); return; }
         _screen.Sync(0, true);
         if (Math.Abs(_screen.Position - _streamPosition) > .05)
         { _streamPosition = _screen.Position; _streamProgressAt = Time.unscaledTime; }
@@ -390,7 +396,7 @@ internal sealed class ScreenRuntime : IDisposable
         }
         catch { Notice("无法打开授权目录；请查看模块说明中的本地授权步骤"); }
     }
-    private void Send(Func<ChatClient, string, CancellationToken, Task<ScreenSnapshot>> operation, Action? completed = null)
+    private void Send(Func<ChatClient, string, CancellationToken, Task<ScreenSnapshot>> operation, Action? completed = null, Action? failed = null)
     {
         if (!Ready || _client == null) { Notice("请先连接频道服务器并进入游戏频道"); return; }
         if (_unsupported) { Notice("频道服务器未升级 SCREEN 协议；请更新服务器并重新连接频道"); return; }
@@ -404,16 +410,19 @@ internal sealed class ScreenRuntime : IDisposable
                 var state = await operation(client, channel, token);
                 Enqueue(epoch, () => { _busy = false; Apply(state); completed?.Invoke(); });
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException)
+            {
+                Enqueue(epoch, () => { _busy = false; failed?.Invoke(); Notice("屏幕操作已取消，可重试"); });
+            }
             catch (Chat.Protocol.ChatException e) when (e.Code == "unknown_command")
             {
-                Enqueue(epoch, () => { _busy = false; _unsupported = true; Notice("频道服务器未升级 SCREEN 协议；请更新服务器并重新连接频道"); });
+                Enqueue(epoch, () => { _busy = false; failed?.Invoke(); _unsupported = true; Notice("频道服务器未升级 SCREEN 协议；请更新服务器并重新连接频道"); });
             }
-            catch (Exception e) { Enqueue(epoch, () => { _busy = false; Notice("屏幕操作失败：" + e.Message); }); }
+            catch (Exception e) { Enqueue(epoch, () => { _busy = false; failed?.Invoke(); Notice("屏幕操作失败：" + e.Message); }); }
         });
     }
     public void Show() { if (!_disposed) _visible = true; }
-    public void Hide() { CancelTimeline(); _visible = false; }
+    public void Hide() { CancelTimeline(); CancelWindowDrag(); _visible = false; }
 
     internal void Command(string command)
     {
@@ -437,7 +446,7 @@ internal sealed class ScreenRuntime : IDisposable
                     if (p.Length < 3) throw new ArgumentException("bili video BV号或B站视频链接 [分P]");
                     string bvid = ParseBvid(p[2]);
                     int page = p.Length > 3 ? int.Parse(p[3], CultureInfo.InvariantCulture) : ParsePage(p[2]);
-                    Send((c, ch, t) => c.SetScreenVideoAsync(ch, bvid, page, t)); break;
+                    SelectPlaylistVideo(bvid, page, -1, false); break;
                 case "live":
                     if (p.Length < 3) throw new ArgumentException("bili live 直播间号或直播间链接");
                     long room = LiveRoomInput.Parse(p[2]);
@@ -448,13 +457,16 @@ internal sealed class ScreenRuntime : IDisposable
                     double seconds = double.Parse(p[2], CultureInfo.InvariantCulture);
                     if (!double.IsFinite(seconds) || seconds < 0 || seconds > 86400) throw new ArgumentException("进度须为 0–86400 秒");
                     Seek(seconds); break;
+                case "size":
+                    if (p.Length != 3) throw new ArgumentException("bili size 屏幕宽度（0.1–100米），例如 bili size 6");
+                    ResizeScreen(double.Parse(p[2], CultureInfo.InvariantCulture)); break;
                 case "remove": Send((c, ch, t) => c.RemoveScreenAsync(ch, t)); break;
                 case "retry":
                     _playlistPlayback.Reset(); _liveAttempts = 0;
                     if (IsLive) { if (_state!.IsPlaying) ResolveLive(_state.LiveRoomId); else Notice("频道已停看；由拥有者恢复播放后重连"); }
                     else if (_state?.Exists == true && _state.Bvid.Length > 0) Resolve(_state.Bvid, _state.Page);
                     break;
-                default: Notice("bili create | video BV号 [分P] | play | pause | seek 秒 | remove | retry"); break;
+                default: Notice("bili create | video BV号 [分P] | live 房间号 | play | pause | seek 秒 | size 宽度 | remove | retry"); break;
             }
         }
         catch (Exception e) { Notice("操作无效：" + e.Message); }
@@ -489,16 +501,16 @@ internal sealed class ScreenRuntime : IDisposable
         var muted = new Color(.59f, .68f, .76f, 1);
         _panelTitle = new GUIStyle(GUI.skin.label) { fontSize = 23, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleLeft };
         _panelTitle.normal.textColor = text;
-        _panelText = new GUIStyle(GUI.skin.label) { fontSize = 14, alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip };
+        _panelText = new GUIStyle(GUI.skin.label) { fontSize = 16, alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip };
         _panelText.normal.textColor = text;
-        _panelMuted = new GUIStyle(_panelText) { fontSize = 12 };
+        _panelMuted = new GUIStyle(_panelText) { fontSize = 14 };
         _panelMuted.normal.textColor = muted;
         _panelWrap = new GUIStyle(_panelMuted) { wordWrap = true, alignment = TextAnchor.UpperLeft };
-        _panelButton = new GUIStyle(GUI.skin.button) { fontSize = 14, alignment = TextAnchor.MiddleCenter };
+        _panelButton = new GUIStyle(GUI.skin.button) { fontSize = 16, alignment = TextAnchor.MiddleCenter };
         _panelButton.normal.textColor = text;
         _panelButton.hover.textColor = Color.white;
         _panelButton.active.textColor = Color.white;
-        _panelInput = new GUIStyle(GUI.skin.textField) { fontSize = 14, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(10, 10, 4, 4) };
+        _panelInput = new GUIStyle(GUI.skin.textField) { fontSize = 16, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(10, 10, 4, 4) };
         _panelInput.normal.textColor = text;
         _panelInput.focused.textColor = Color.white;
         _panelTag = new GUIStyle(_panelMuted) { alignment = TextAnchor.MiddleCenter };
@@ -575,17 +587,22 @@ internal sealed class ScreenRuntime : IDisposable
         {
             EnsurePanelStyles();
             GUI.color = GUI.backgroundColor = GUI.contentColor = Color.white;
-            const float width = 640;
-            float height = _advanced ? 760 : 656;
-            float scale = Mathf.Min(1f, Mathf.Min(Mathf.Max(1, Screen.width - 16f) / width, Mathf.Max(1, Screen.height - 16f) / height));
-            float left = Mathf.Max(0, (Screen.width - width * scale) / 2);
-            float top = Mathf.Max(0, (Screen.height - height * scale) / 2);
-            GUI.matrix = Matrix4x4.TRS(new Vector3(left, top, 0), Quaternion.identity, new Vector3(scale, scale, 1));
+            float width = _compact ? 360 : 640;
+            float height = _compact ? 124 : !_playlistPage && _advanced ? 866 : 724;
+            var window = _compact ? _miniWindow : _panelWindow;
+            window.Layout(Screen.width, Screen.height, width, height, _panelScale);
+            GUI.matrix = Matrix4x4.identity;
+            DrawWindowDrag(window);
+            float scale = window.Scale;
+            GUI.matrix = Matrix4x4.TRS(new Vector3(window.Left, window.Top, 0), Quaternion.identity, new Vector3(scale, scale, 1));
             PanelFill(new Rect(0, 0, width, height), new Color(.045f, .06f, .085f, 1));
             PanelFill(new Rect(0, 0, width, 3), PanelAccent);
-            GUI.Label(new Rect(20, 12, 400, 34), "B站共看屏幕", _panelTitle!);
-            GUI.Label(new Rect(20, 48, 460, 22), "频道同步播放 · 画质 / 音量 / 亮度仅影响本机", _panelMuted!);
-            if (PanelButton(new Rect(536, 20, 84, 30), "关闭 Esc")) Hide();
+            if (_compact) { DrawCompactPanel(savedEnabled); return; }
+            GUI.Label(new Rect(20, 12, 400, 34), "B站共看屏幕 · 可拖动", _panelTitle!);
+            if (PanelButton(new Rect(20, 48, 140, 26), "播放控制", !_playlistPage)) SwitchPlaylistPage(false);
+            if (PanelButton(new Rect(168, 48, 140, 26), "本机播放列表", _playlistPage)) SwitchPlaylistPage(true);
+            if (PanelButton(new Rect(448, 20, 78, 30), "浮窗")) ToggleCompact();
+            if (PanelButton(new Rect(536, 20, 84, 30), "关闭")) Hide();
 
             bool exists = _state?.Exists == true;
             bool hasVideo = exists && (!string.IsNullOrEmpty(_state!.Bvid) || IsLive);
@@ -595,8 +612,9 @@ internal sealed class ScreenRuntime : IDisposable
             GUI.Label(new Rect(30, 80, 360, 30), connection, _panelText!);
             GUI.Label(new Rect(400, 80, 210, 30), !exists ? "暂无屏幕" : Owner ? "拥有者 · 可共享控制" : "访客 · 时间轴只读", _panelTag!);
 
+            if (_playlistPage) { DrawPlaylistPage(savedEnabled, height); return; }
             PanelFill(new Rect(20, 120, 600, 112), PanelCard);
-            GUI.Label(new Rect(32, 126, 460, 24), IsLive ? $"直播间 · {_state!.LiveRoomId} · {_state.OwnerName}" : exists ? $"视频源 · {_state!.Bvid}  P{_state.Page} · {_state.OwnerName}" : "视频源 · 在面前创建世界屏幕", _panelText!);
+            GUI.Label(new Rect(32, 126, 460, 24), exists ? CurrentMediaTitle : "视频源 · 在面前创建世界屏幕", _panelText!);
             GUI.enabled = savedEnabled && Ready && !_unsupported && !_busy && (!exists || Owner);
             if (PanelButton(new Rect(504, 126, 104, 25), exists ? "移除屏幕" : "创建屏幕")) Command(exists ? "bili remove" : "bili create");
             GUI.enabled = savedEnabled && Owner && !_busy && !_unsupported;
@@ -604,19 +622,7 @@ internal sealed class ScreenRuntime : IDisposable
             _input = GUI.TextField(new Rect(116, 156, 376, 32), _input, 256, _panelInput!);
             if (PanelButton(new Rect(502, 156, 106, 32), _liveInput ? "观看直播" : "设置视频", true)) Command((_liveInput ? "bili live " : "bili video ") + _input);
             GUI.enabled = savedEnabled;
-            int playlistIndex = PlaylistIndex;
-            if ((_source?.Playlist.Count ?? 0) > 1 && playlistIndex >= 0)
-            {
-                GUI.enabled = savedEnabled && Owner;
-                bool autoplay = GUI.Toggle(new Rect(32, 197, 180, 24), _autoPlaylist, "合集自动播放", _panelButton!);
-                if (autoplay != _autoPlaylist) { _autoPlaylist = autoplay; _playlistPlayback.Reset(); }
-                GUI.enabled = savedEnabled;
-                GUI.Label(new Rect(222, 197, 264, 24), $"第 {playlistIndex + 1} / {_source!.Playlist.Count} 集", _panelMuted!);
-                GUI.enabled = control && playlistIndex + 1 < _source.Playlist.Count;
-                if (PanelButton(new Rect(502, 197, 106, 25), "下一集")) { _playlistPlayback.Reset(); AdvancePlaylist(); }
-                GUI.enabled = savedEnabled;
-            }
-            else GUI.Label(new Rect(32, 195, 576, 24), IsLive ? "正在直播 · " + (_live?.Title ?? "停看 / 等待连接") : _liveInput ? "输入直播间号或 https://live.bilibili.com/房间号" : "输入 BV号 / 完整链接；分P：BV… 空格 2，或链接 ?p=2", _panelMuted!);
+            DrawPlaylistNavigation(savedEnabled, control);
 
             PanelFill(new Rect(20, 240, 600, 150), PanelCard);
             double duration = KnownDuration;
@@ -635,8 +641,8 @@ internal sealed class ScreenRuntime : IDisposable
             GUI.Label(new Rect(32, 351, 576, 28), IsLive ? "停看会断开本机直播；继续时回到直播前沿，不支持回看和跳转。" : !Owner ? "访客可查看进度；共享控制由拥有者操作。" : duration <= 0 ? "时长未知：可手输秒数跳转，暂不启用拖动。" : "拖动或点击轨道，松开后同步全频道；缓冲时会生成跳转索引。", _panelMuted!);
 
             PanelFill(new Rect(20, 398, 600, 88), PanelCard);
-            GUI.Label(new Rect(32, 405, 180, 28), $"本机音量  {Mathf.RoundToInt(_volume * 100)}%", _panelText!);
-            float volume = GUI.HorizontalSlider(new Rect(230, 416, 366, 18), _volume, 0, 1);
+            GUI.Label(new Rect(32, 405, 266, 28), _volume <= 1 ? $"本机音量  {Mathf.RoundToInt(_volume * 100)}%" : $"100% + 增强{Mathf.RoundToInt((_volume - 1) * 100)}%", _panelText!);
+            float volume = GUI.HorizontalSlider(new Rect(306, 416, 290, 18), _volume, 0, 2);
             if (volume != _volume) { _volume = volume; _screen.SetVolume(_volume); }
             GUI.Label(new Rect(32, 444, 180, 28), $"本机亮度  {Mathf.RoundToInt(_brightness * 100)}%", _panelText!);
             GUI.enabled = savedEnabled && _screen.BrightnessSupported;
@@ -657,20 +663,26 @@ internal sealed class ScreenRuntime : IDisposable
                 else Command("bili retry");
             }
             GUI.enabled = savedEnabled;
-            if (PanelButton(new Rect(20, 590, 600, 28), (_advanced ? "▾" : "▸") + " 本地授权与高级 · " + _auth.Status)) _advanced = !_advanced;
+            if (PanelButton(new Rect(20, 590, 364, 28), (_advanced ? "▾" : "▸") + " 本地授权与高级")) { CancelTimeline(); CancelWindowDrag(); _advanced = !_advanced; }
+            if (PanelButton(new Rect(392, 590, 40, 28), "−")) ChangePanelScale(-.125f);
+            GUI.Label(new Rect(434, 590, 70, 28), Mathf.RoundToInt(scale * 100) + "%", _panelTag!);
+            if (PanelButton(new Rect(506, 590, 40, 28), "+")) ChangePanelScale(.125f);
+            if (PanelButton(new Rect(554, 590, 66, 28), "居中")) { CancelTimeline(); CancelWindowDrag(); window.Center(); }
+            DrawScreenSize(savedEnabled);
             if (_advanced)
             {
-                PanelFill(new Rect(20, 622, 600, 100), PanelCard);
-                if (PanelButton(new Rect(32, 630, 180, 28), "打开授权目录")) OpenLocalAuthFolder();
-                if (PanelButton(new Rect(222, 630, 180, 28), "导入本地授权")) ReloadLocalAuth(false);
-                if (PanelButton(new Rect(412, 630, 196, 28), "清除本地授权")) ReloadLocalAuth(true);
+                PanelFill(new Rect(20, 676, 600, 138), PanelCard);
+                GUI.Label(new Rect(32, 758, 180, 40), _auth.Status, _panelWrap!);
+                if (PanelButton(new Rect(32, 684, 180, 28), "打开授权目录")) OpenLocalAuthFolder();
+                if (PanelButton(new Rect(222, 684, 180, 28), "导入本地授权")) ReloadLocalAuth(false);
+                if (PanelButton(new Rect(412, 684, 196, 28), "清除本地授权")) ReloadLocalAuth(true);
                 GUI.enabled = savedEnabled && _source?.IsStreaming == true && !_loading;
-                if (PanelButton(new Rect(32, 666, 180, 28), "生成完整缓存")) CompleteLocalCache("正在切换完整缓存播放");
+                if (PanelButton(new Rect(32, 720, 180, 28), "生成完整缓存")) CompleteLocalCache("正在切换完整缓存播放");
                 GUI.enabled = savedEnabled;
-                GUI.Label(new Rect(222, 665, 386, 44), _screen.VideoInfo + "；高清需本机 FFmpeg；授权仅用于本机请求。", _panelWrap!);
+                GUI.Label(new Rect(222, 719, 386, 86), _screen.VideoInfo + "；高清需本机 FFmpeg；授权仅用于本机请求。", _panelWrap!);
             }
             string status = IsLive ? _notice : (_loading || _source?.IsStreaming == true) ? (_source?.Status ?? "正在解析…") : _notice;
-            GUI.Label(new Rect(24, height - 34, 592, 32), status, _panelWrap!);
+            GUI.Label(new Rect(24, height - 46, 592, 44), status, _panelWrap!);
         }
         finally
         {
@@ -697,7 +709,8 @@ internal sealed class ScreenRuntime : IDisposable
         if (_disposed) return;
         _disposed = true; _epoch++;
         TipMsgCore.Tip_actions -= OnChat; MelonEvents.OnGUI.Unsubscribe(Draw);
-        _lifetime.Cancel(); Detach(); ResetVideo(); _lifetime.Dispose();
+        CancelWindowDrag(); _lifetime.Cancel(); _metadata?.Dispose(); Detach(); ResetVideo(); _lifetime.Dispose();
+        while (_metadataQueue.TryDequeue(out _)) { }
         while (_queue.TryDequeue(out _)) { }
     }
 }

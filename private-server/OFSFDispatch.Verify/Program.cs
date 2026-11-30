@@ -114,11 +114,12 @@ if (args.Length > 0)
     using var real = new OFSFDispatch(args[0], 22102); real.Start();
     using var http = new HttpClient { BaseAddress = new Uri(real.BaseUrl) };
     Check((await http.GetStringAsync("/dispatch/region_info")).Contains(real.CurrentVersion), "real installation region version");
-    string version = await http.GetStringAsync("/Resources/2026-10-21-14-05-50/PackageManifest_DefaultPackage.version");
-    Check(real.CurrentVersion == "2026-10-21-14-05-50_" + version.Trim(), "real installation manifest selection");
-    byte[] realManifest = await http.GetByteArrayAsync("/Resources/2026-10-21-14-05-50/PackageManifest_DefaultPackage_" + version.Trim() + ".bytes");
+    string resources = "/Resources/" + real.ProgramBuild + "/";
+    string version = await http.GetStringAsync(resources + "PackageManifest_DefaultPackage.version");
+    Check(real.CurrentVersion == real.ProgramBuild + "_" + version.Trim(), "real installation manifest selection");
+    byte[] realManifest = await http.GetByteArrayAsync(resources + "PackageManifest_DefaultPackage_" + version.Trim() + ".bytes");
     var realEntry = System.Text.RegularExpressions.Regex.Match(Encoding.Latin1.GetString(realManifest), @"\.bundle[\s\S]{4}\x20\x00([a-f0-9]{32})\x08\x00[a-f0-9]{8}");
-    using (var request = new HttpRequestMessage(HttpMethod.Get, "/Resources/2026-10-21-14-05-50/" + realEntry.Groups[1].Value + ".bundle"))
+    using (var request = new HttpRequestMessage(HttpMethod.Get, resources + realEntry.Groups[1].Value + ".bundle"))
     {
         request.Headers.TryAddWithoutValidation("Range", "bytes=0-15");
         using var response = await http.SendAsync(request);
@@ -126,4 +127,5 @@ if (args.Length > 0)
     }
     Console.WriteLine($"REAL currentVersion={real.CurrentVersion}; bundles={real.BundleCount}; missing={real.MissingBundleCount}");
 }
+await ChannelFixtures.Run(Check);
 Console.WriteLine($"ALL {passed} CHECKS PASSED");

@@ -4,7 +4,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Chat.Protocol;
 
+#if LOGIC_NETWORK_TRANSPORT
+#nullable enable
+namespace Logic.Network.Transport
+#else
 namespace Chat.Client
+#endif
 {
     /// <summary>屏幕世界位置；坐标 ±100000，Yaw ±360，Width 0.1..100。</summary>
     public sealed class ScreenPlacement
@@ -46,6 +51,8 @@ namespace Chat.Client
             if (placement == null) throw new ArgumentNullException(nameof(placement));
             return ScreenRequestAsync(channel,"create",new List<(string,JsonValue)>{("placement",placement.ToJson())},token);
         }
+        /// <summary>仅房主可调整宽度（有限 double，0.1..100 世界单位）；保留位置、朝向与播放状态。</summary>
+        public Task<ScreenSnapshot> ResizeScreenAsync(string channel,double width,CancellationToken token=default(CancellationToken)) => ScreenRequestAsync(channel,"resize",new List<(string,JsonValue)>{("width",JsonValue.Of(width))},token);
         public Task<ScreenSnapshot> RemoveScreenAsync(string channel,CancellationToken token=default(CancellationToken)) => ScreenRequestAsync(channel,"remove",null,token);
         public Task<ScreenSnapshot> SetScreenVideoAsync(string channel,string bvid,int page=1,CancellationToken token=default(CancellationToken)) => ScreenRequestAsync(channel,"setVideo",new List<(string,JsonValue)>{("bvid",bvid),("page",page)},token);
         /// <summary>选择 B站直播房间（1..999999999999）并开始共看；仅屏幕房主可调用。</summary>

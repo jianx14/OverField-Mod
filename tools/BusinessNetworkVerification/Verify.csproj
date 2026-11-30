@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net6.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+<ItemGroup>
+<Compile Include="*.cs" />
+<Compile Include="../../mod/Network/*.cs" />
+<Compile Include="../../mod/st/NetChater.cs" />
+<Compile Include="../../mod/st/NetCommands.cs" />
+<Compile Include="../../服务器/Chat.Client/Models.cs" />
+<Compile Include="../../服务器/Chat.Client/GameModels.cs" />
+<Compile Include="../../服务器/Chat.Client/GameClient.cs" />
+<Compile Include="../../服务器/Chat.Client/BoardClient.cs" />
+<Compile Include="../../服务器/Chat.Client/ScreenClient.cs" />
+<Compile Include="../../服务器/Chat.Protocol/*.cs" />
+<Reference Include="Newtonsoft.Json"><HintPath>../../libs/Newtonsoft.Json.dll</HintPath></Reference>
+</ItemGroup></Project>

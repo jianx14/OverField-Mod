@@ -302,7 +302,7 @@ namespace mod
             if (result != null)
             {
                 MelonLogger.Msg($"AI: {result}");
-                UIChatSystem.Instance.SendMessageData(result, 0, eChatChannelType.Current);
+                TrySendChat(result);
             }
             else
                 MelonLogger.Error($"错误: {DeepSeekClient.Instance.LastError}");
@@ -310,9 +310,27 @@ namespace mod
             yield return new WaitForSeconds(0.5f);
             ailocker = false;
         }
+        private static void TrySendChat(string msg)
+        {
+            try
+            {
+                var chat = UIChatSystem.Instance;
+                if (chat == null)
+                {
+                    MelonLogger.Msg("[Chat] " + msg);
+                    return;
+                }
+                chat.SendMessageData(msg, 0, eChatChannelType.Current);
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning("[Chat] 游戏聊天系统尚未就绪，提示未发送: " + ex.Message);
+            }
+        }
+
         public void Send(string msg)
         {
-            UIChatSystem.Instance.SendMessageData("msg:"+msg, 0, eChatChannelType.Current);
+            TrySendChat("msg:" + msg);
         }
         public void OK()
         {
@@ -329,7 +347,20 @@ namespace mod
         }
         public void sendchat(string context,int id,eChatChannelType c)
         {
-            UIChatSystem._Instance.SendMessageData(context, id, c);
+            try
+            {
+                var chat = UIChatSystem._Instance;
+                if (chat == null)
+                {
+                    MelonLogger.Msg("[Chat] " + context);
+                    return;
+                }
+                chat.SendMessageData(context, id, c);
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning("[Chat] 游戏聊天系统尚未就绪，消息未发送: " + ex.Message);
+            }
         }
         // ================== 事件回调（已在主线程） ==================
         private void OnChatMessage(Chat.Client.ChatMessage msg)

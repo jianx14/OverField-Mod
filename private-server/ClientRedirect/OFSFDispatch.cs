@@ -19,7 +19,15 @@ namespace OverField.PrivateServer;
 public sealed class OFSFDispatch : IDisposable
 {
     private const string Prefix = "PackageManifest_DefaultPackage";
-    private const string Build = "2026-10-21-14-05-50";
+    // Exact program identities from upstream channel_policy.py; never infer a channel from a prefix.
+    private sealed record Channel(string Name, string Build, bool EmptyLoginList = false, bool Steam = false);
+    private static readonly Channel[] Channels = {
+        new("taptap", "2026-10-21-14-05-50"), new("bilibili", "2026-10-21-14-06-13", EmptyLoginList: true),
+        new("steam", "2026-10-24-12-00-58", Steam: true)
+    };
+    private readonly Channel channel;
+    public string ProgramBuild => channel.Build;
+    public string ChannelName => channel.Name;
     private const int MaxHeaders = 16384, MaxBody = 65536, MaxClients = 8;
     private readonly string root;
     private readonly int gatewayPort;
@@ -42,22 +50,42 @@ public sealed class OFSFDispatch : IDisposable
         this.gatewayPort = gatewayPort;
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameRoot));
         EnsureSafe(root);
-        if (ReadText(Path.Combine(root, "version")) != "2026-10-21-14-05-50") throw new InvalidDataException("Expected TapTapPC 1.1.12 build 2026-10-21-14-05-50.");
+        string build = ReadText(Path.Combine(root, "version"));
+        channel = Channels.SingleOrDefault(c => c.Build == build)
+            ?? throw new InvalidDataException("Unsupported program build. Only the verified TapTap, Bilibili and Steam PC builds can mount local resources.");
         string data = Path.Combine(root, "launcher_Data");
         string cache = Path.Combine(data, "yoo", "DefaultPackage");
         string streaming = Path.Combine(data, "StreamingAssets", "yoo", "DefaultPackage");
         string manifests = Path.Combine(cache, "ManifestFiles");
         string versionFile = Path.Combine(manifests, Prefix + ".version");
         // HostPlayMode's selected version is authoritative, never a timestamp/directory sort.
-        string patch = ReadText(versionFile);
-        if (!Regex.IsMatch(patch, @"\A[2-4][0-9]{3}(?:-[0-9]{2}){5}\z")) throw new InvalidDataException("Invalid active resource version.");
-        CurrentVersion = Build + "_" + patch;
-        AddMetadata(versionFile);
-        byte[] active = AddManifest(manifests, patch);
+        // Upstream Steam keeps official launcher_Data and ships its base manifest before the first update.
+        bool packagedSteam = channel.Steam && !File.Exists(versionFile);
+        if (packagedSteam) versionFile = Path.Combine(streaming, Prefix + ".version");
+        string patch;
+        byte[] active;
+        try
+        {
+            patch = ReadText(versionFile);
+            if (!Regex.IsMatch(patch, @"\A[2-4][0-9]{3}(?:-[0-9]{2}){5}\z")) throw new InvalidDataException("Invalid active resource version.");
+            // Only these Steam resource versions are identified by upstream client_build_catalog.
+            if (channel.Steam && (packagedSteam ? patch != channel.Build :
+                patch != channel.Build && patch != "2026-11-25-17-28-12"))
+                throw new InvalidDataException("Unrecognized installed Steam resource version.");
+            AddMetadata(versionFile);
+            active = AddManifest(Path.GetDirectoryName(versionFile)!, patch);
+        }
+        catch (Exception ex) when (channel.Steam && ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            throw new InvalidDataException("Steam local resources cannot be mounted: a reliable installed active manifest and matching hash are required in launcher_Data/yoo/DefaultPackage/ManifestFiles, or the official packaged base manifest in launcher_Data/StreamingAssets/yoo/DefaultPackage before the first update. No resource version is guessed and no files are downloaded.", ex);
+        }
+        CurrentVersion = channel.Build + "_" + patch;
         string packagedVersion = Path.Combine(streaming, Prefix + ".version");
         if (File.Exists(packagedVersion))
         {
             string baseVersion = ReadText(packagedVersion);
+            if (channel.Steam && baseVersion != channel.Build)
+                throw new InvalidDataException("Steam packaged resources must identify the official base version 2026-10-24-12-00-58; no alternate layout or resource version is guessed.");
             if (Regex.IsMatch(baseVersion, @"\A[0-9A-Za-z.-]+\z") && baseVersion != patch)
                 AddManifest(streaming, baseVersion);
         }
@@ -172,10 +200,17 @@ public sealed class OFSFDispatch : IDisposable
             if (route.StartsWith("/Resources/", StringComparison.Ordinal))
             {
                 if (method is not ("GET" or "HEAD")) { await Reply(output, 405, new { error = "method not allowed" }, head, ct); return; }
-                const string resourcePrefix = "/Resources/" + Build + "/";
+                string resourcePrefix = "/Resources/" + channel.Build + "/";
                 string name = route.StartsWith(resourcePrefix, StringComparison.Ordinal) ? route[resourcePrefix.Length..] : "";
                 if (!assets.TryGetValue(name, out Asset? asset)) { await Reply(output, 404, new { error = "resource not found" }, head, ct); return; }
                 await Resource(output, asset, headers.GetValueOrDefault("Range"), head, ct);
+                return;
+            }
+            // Steam's successful login discovery is an HTTP 200 with zero bytes, not JSON null.
+            if (channel.Steam && route == "/dispatch/get_login_url_list")
+            {
+                if (method is not ("POST" or "GET" or "HEAD")) { await Reply(output, 405, new { error = "method not allowed" }, head, ct); return; }
+                await SendHeader(output, 200, 0, "application/json; charset=utf-8", "", ct);
                 return;
             }
             object? body = Dispatch(route);
@@ -190,14 +225,15 @@ public sealed class OFSFDispatch : IDisposable
 
     private object? Dispatch(string route) => route switch
     {
-        "/dispatch/get_login_url_list" => new { LoginUrlList = new[] { new { loginUrl = BaseUrl, name = "本地区服" } } },
+        "/dispatch/get_login_url_list" => new { LoginUrlList = channel.EmptyLoginList ? Array.Empty<object>() : new object[] { new { loginUrl = BaseUrl, name = "本地区服" } } },
         "/dispatch/get_notice_url_list" => new { data = Array.Empty<object>() },
         "/dispatch/get_notice_list" => new { data = Array.Empty<object>(), serverTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
         "/dispatch/region_info" => new { status = true, message = "success", gate_tcp_ip = "127.0.0.1", gate_tcp_port = gatewayPort,
             is_server_open = true, text = "", client_log_tcp_ip = "", client_log_tcp_port = 0, currentVersion = CurrentVersion,
             photo_share_cdn_url = BaseUrl + "/private-game/photos" },
         "/dispatch/client_hot_update" => new { status = true, message = "success", hotOssUrl = BaseUrl + "/Resources", currentVersion = CurrentVersion,
-            server = "private", server_id = "10001", ssAppId = "", ssServerUrl = "", open_gm = false, open_error_log = false,
+            server = "private", server_id = "10001", ssAppId = channel.Steam ? "00000000000000000000000000000000" : "",
+            ssServerUrl = channel.Steam ? BaseUrl : "", open_gm = false, open_error_log = false,
             open_netConnecting_log = false, ipAddress = "", payUrl = "", isTestServer = false, error_log_level = 2, open_cs = false },
         _ => null
     };

@@ -1,7 +1,12 @@
 using System;
 using System.Collections.Generic;
 
+#if LOGIC_NETWORK_TRANSPORT
+#nullable enable
+namespace Logic.Network.Transport
+#else
 namespace Chat.Client
+#endif
 {
     /// <summary>Relay-issued connection identity and display nickname; reconnect gives a new identity.</summary>
     public sealed class GameMember

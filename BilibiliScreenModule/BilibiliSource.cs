@@ -26,6 +26,9 @@ namespace BilibiliScreenModule
         private static readonly Regex BvidPattern = new Regex(@"^BV[0-9A-Za-z]{10}$", RegexOptions.CultureInvariant);
         private static readonly Regex RangePattern = new Regex(@"^bytes=([0-9]*)-([0-9]*)$", RegexOptions.CultureInvariant);
         private const string UserAgent = "Mozilla/5.0 BilibiliScreenModule/1.0";
+        // Bilibili playurl responses can include many quality tracks and backup URLs.
+        // Keep the response bounded while allowing legitimate large metadata payloads.
+        internal const int MaxMetadataBytes = 8 * 1024 * 1024;
         private readonly HttpClient client;
         private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
@@ -105,7 +108,7 @@ namespace BilibiliScreenModule
                 if (quality <= requested) yield return quality;
         }
 
-        public async Task<string> ResolveAsync(string bvid, int page, CancellationToken token, int quality = 64)
+        public async Task<string> ResolveAsync(string bvid, int page, CancellationToken token, int quality = 32)
         {
             ThrowIfDisposed();
             if (quality != 16 && quality != 32 && quality != 64 && quality != 80) throw new ArgumentOutOfRangeException(nameof(quality));
@@ -222,7 +225,7 @@ namespace BilibiliScreenModule
             int count;
             while ((count = await input.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) != 0)
             {
-                if (output.Length + count > 1024 * 1024) throw new InvalidOperationException("Bilibili API response exceeded the metadata limit.");
+                if (output.Length + count > MaxMetadataBytes) throw new InvalidOperationException("Bilibili API response exceeded the metadata limit.");
                 output.Write(buffer, 0, count);
             }
             var root = JObject.Parse(System.Text.Encoding.UTF8.GetString(output.ToArray()));

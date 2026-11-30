@@ -85,9 +85,24 @@ namespace Logic_v2   // ★ 命名空间带版本号，避免类型冲突
         ?.InformationalVersion ?? "0.0.0";
         // ★ 每次热重载都新建一个 Harmony 实例，ID 带 Guid 保证唯一
         private HarmonyLib.Harmony _harmony;
+        private Logic.Network.BusinessNetworkRuntime _network;
+
+        private void ReleaseNetwork()
+        {
+            var network = _network;
+            _network = null;
+            if (network == null) return;
+            try { mod.st.NetChater.Instance.DetachRuntime(network); }
+            finally { network.Dispose(); }
+        }
 
         public void OnLoad()
         {
+            try
+            {
+                _network = new Logic.Network.BusinessNetworkRuntime();
+                mod.st.NetChater.Instance.AttachRuntime(_network);
+                Logic.Network.AI.DeepSeekModule.Start();
             MelonLogger.Msg($"[{Name}] OnLoad v{Version}");
 
             // ★ 用唯一 ID，避免和旧 ALC 里的旧补丁冲突
@@ -110,6 +125,18 @@ namespace Logic_v2   // ★ 命名空间带版本号，避免类型冲突
 
             MelonLogger.Msg($"[{Name}] OnLoad 完成");
             MainCore.i.start();
+            }
+            catch
+            {
+                try { _harmony?.UnpatchSelf(); }
+                finally
+                {
+                    _harmony = null;
+                    try { Logic.Network.AI.DeepSeekModule.Stop(); }
+                    finally { ReleaseNetwork(); }
+                }
+                throw;
+            }
         }
 
         // ============================================================
@@ -118,6 +145,7 @@ namespace Logic_v2   // ★ 命名空间带版本号，避免类型冲突
         public void OnUpdate()
         {
             // Keep HTTP dispatch ahead of manager updates that may throw.
+            Logic.Network.AI.DeepSeekModule.Tick();
             AIControlServer.Tick();
             // 每帧要跑的逻辑放这
             MainCore.i.update();
@@ -128,6 +156,8 @@ namespace Logic_v2   // ★ 命名空间带版本号，避免类型冲突
         // ============================================================
         public void OnUnload()
         {
+            try
+            {
             AIControlServer.Stop();
             MelonLogger.Msg($"[{Name}] OnUnload 开始");
 
@@ -148,6 +178,12 @@ namespace Logic_v2   // ★ 命名空间带版本号，避免类型冲突
 
             MelonLogger.Msg($"[{Name}] OnUnload 完成");
             MainCore.i.OnUnload();
+            }
+            finally
+            {
+                try { Logic.Network.AI.DeepSeekModule.Stop(); }
+                finally { ReleaseNetwork(); }
+            }
         }
     
     }

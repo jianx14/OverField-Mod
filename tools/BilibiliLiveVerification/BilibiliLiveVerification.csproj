@@ -7,6 +7,7 @@
   <ItemGroup>
     <Reference Include="Newtonsoft.Json"><HintPath>../../libs/Newtonsoft.Json.dll</HintPath></Reference>
     <Compile Include="../../BilibiliScreenModule/LiveSource.cs" Link="LiveSource.cs" />
+    <Compile Include="../../BilibiliScreenModule/LiveCompatible.cs" Link="LiveCompatible.cs" />
     <Compile Include="../../BilibiliScreenModule/LiveRoomInput.cs" Link="LiveRoomInput.cs" />
     <Compile Include="../../BilibiliScreenModule/DashMedia.cs" Link="DashMedia.cs" />
     <Compile Include="../../BilibiliScreenModule/BilibiliSource.cs" Link="BilibiliSource.cs" />

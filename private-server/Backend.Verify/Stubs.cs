@@ -72,7 +72,7 @@ namespace OverField.PrivateServer
     public static class AutoLogin
     {
         public static void Install(HarmonyLib.Harmony harmony, string url, string accountPath) => BackendVerification.Probe.LoginInstalls++;
-        public static void Install(HarmonyLib.Harmony harmony, Func<Task<LocalLoginResult>> authenticate) => BackendVerification.Probe.LoginInstalls++;
+        public static void Install(HarmonyLib.Harmony harmony, Func<Task<LocalLoginResult>> authenticate, string? channel = null) => BackendVerification.Probe.LoginInstalls++;
         public static void Stop() => BackendVerification.Probe.LoginStops++;
         public static void Tick() => BackendVerification.Probe.LoginTicks++;
     }
@@ -102,9 +102,17 @@ namespace OverField.PrivateServer
     {
         public OFSFDispatch(string root, int port) { _ = Path.GetFullPath(root); }
         public string BaseUrl => "http://127.0.0.1:18082";
+        public string ChannelName => "taptap";
+        public string ProgramBuild => "2026-10-21-14-05-50";
         public void Start() { }
         public void Dispose() { }
     }
+    internal static class NativeHookGuard
+    {
+        internal static bool CanPatch(MethodInfo method) => true;
+        internal static void RequirePatchable(MethodInfo method) { }
+    }
+    public static class OFSFSteamConfig { public static void Install(string origin, string build) { } }
     public static class DisableGuides { public static void Install(HarmonyLib.Harmony harmony) => BackendVerification.Probe.GuideInstalls++; }
     public static class SkipHotUpdate { public static void Install(HarmonyLib.Harmony harmony) => BackendVerification.Probe.OtherInstalls++; }
     public static class SandboxGacha { public static void Install(HarmonyLib.Harmony harmony) => BackendVerification.Probe.OtherInstalls++; }

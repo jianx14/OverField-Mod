@@ -3,7 +3,12 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Chat.Protocol;
+#if LOGIC_NETWORK_TRANSPORT
+#nullable enable
+namespace Logic.Network.Transport
+#else
 namespace Chat.Client
+#endif
 {
     public sealed class BoardChannelMessage
     {

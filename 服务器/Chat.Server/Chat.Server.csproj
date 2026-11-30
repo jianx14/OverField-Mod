@@ -9,8 +9,8 @@
     <RootNamespace>Chat.Server</RootNamespace>
     <AssemblyName>Chat.Server</AssemblyName>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Version>1.2.0</Version>
-    <InformationalVersion>1.2.0-screen-live</InformationalVersion>
+    <Version>1.3.0</Version>
+    <InformationalVersion>1.3.0-screen-size</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,5 +19,15 @@
              Exclude="..\Chat.Protocol\bin\**;..\Chat.Protocol\obj\**"
              Link="Protocol\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
+
+  <!-- Keep the repository's server/ handoff directory current after every successful build. -->
+  <Target Name="SyncServerHandoff" AfterTargets="Build"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(SyncServerOutput)' != 'false'">
+    <PropertyGroup>
+      <ServerSyncShell Condition="$([MSBuild]::IsOSPlatform('Windows'))">powershell</ServerSyncShell>
+      <ServerSyncShell Condition="'$(ServerSyncShell)' == ''">pwsh</ServerSyncShell>
+    </PropertyGroup>
+    <Exec Command="$(ServerSyncShell) -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../tools/sync-server-output.ps1&quot; -SourceDirectory &quot;$(TargetDir).&quot; -Configuration &quot;$(Configuration)&quot;" />
+  </Target>
 
 </Project>

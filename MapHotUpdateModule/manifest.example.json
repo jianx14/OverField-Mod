@@ -1,0 +1,32 @@
+{
+  "map_id": "test_map_c_city",
+  "version": "C.CITY.001",
+  "package_file": "test_map_c_city",
+  "package_sha256": "",
+  "map_prefab": "assets/maphotupdate/citymap.prefab",
+  "npc_parent": "-------------------------------------------NPC(Clone)",
+  "target_scene": "Home_Day_001_Modify",
+  "player_spawn": "Anchors/Cafe_Aya",
+  "human_npc_prefabs": ["NPC_绫_咖啡店妹妹", "NPC_梓_咖啡店姐姐", "NPC_雪莉_杂货店", "NPC_理查德_服装店", "NPC_芳汀_引导内勤", "NPC_荧荧_引导助理", "NPC_夕月_饰品店", "NPC_常苔石_海边小摊", "NPC_波特_探索部部长", "NPC_咲", "NPC_孙女", "NPC_光_神秘少女", "NPC_直辉", "NPC_朵拉", "NPC_碧娜托尔纳博士", "NPC_潘恩", "NPC_光", "NPC_格", "NPC_珂", "NPC_莉", "NPC_爱", "NPC_洛", "NPC_寅", "NPC_直辉_Fashion_1002"],
+  "blocked_terrain_names": [
+    "-------------------------------------------优化",
+    "-------------------------------------------背景",
+    "-------------------------------------------特效",
+    "-------------------------------------------场景",
+    "-------------------------------------------TOD/---------------------TOD Action",
+    "活动家具",
+    "-------------------------------------------海面"
+  ],
+  "anchor_by_npc_id": {
+    "10001": "Anchors/Cafe_Aya",
+    "10002": "Anchors/Cafe_Azusa",
+    "10003": "Anchors/Grocery_Shelly",
+    "10004": "Anchors/Clothing_Richard"
+  },
+  "anchor_by_prefab": {
+    "NPC_绫_咖啡店妹妹": "Anchors/Cafe_Aya",
+    "NPC_梓_咖啡店姐姐": "Anchors/Cafe_Azusa",
+    "NPC_雪莉_杂货店": "Anchors/Grocery_Shelly",
+    "NPC_理查德_服装店": "Anchors/Clothing_Richard"
+  }
+}

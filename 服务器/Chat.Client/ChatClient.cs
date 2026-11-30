@@ -10,7 +10,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Chat.Protocol;
 
+#if LOGIC_NETWORK_TRANSPORT
+#nullable enable
+namespace Logic.Network.Transport
+#else
 namespace Chat.Client
+#endif
 {
     /// <summary>
     /// 频道聊天客户端。
@@ -95,6 +100,18 @@ namespace Chat.Client
         /// <summary>连接结束时触发，参数是断开原因（服务器踢下线、网络中断、主动退出都会触发）。</summary>
         public event Action<string>? Disconnected;
 
+        /// <summary>Parsed wire notification; JSON body only, before typed dispatch.</summary>
+        public event Action<string, string>? RawNotification;
+        public string? ServerJson { get; private set; }
+
+        public async Task<string> RequestRawAsync(string command, string fieldsJson, CancellationToken cancellationToken = default(CancellationToken))
+        {
+            if (string.IsNullOrWhiteSpace(command) || command.Any(char.IsWhiteSpace)) throw new ArgumentException(nameof(command));
+            JsonValue fields = JsonValue.Parse(fieldsJson ?? "{}");
+            if (fields.Kind != JsonKind.Object) throw new ArgumentException("Request fields must be a JSON object", nameof(fieldsJson));
+            return (await RequestAsync(command, null, cancellationToken, fields.ToJson()).ConfigureAwait(false)).ToJson();
+        }
+
         /// <summary>连接服务器并完成 <c>HELLO</c> 握手（成功后会自动加入服务器的默认频道）。</summary>
         /// <param name="host">服务器地址。</param>
         /// <param name="port">服务器端口。</param>
@@ -137,6 +154,11 @@ namespace Chat.Client
 
             TcpClient tcp = new TcpClient();
             tcp.NoDelay = true;
+#if LOGIC_NETWORK_TRANSPORT
+            if (Volatile.Read(ref _disposed) != 0) { tcp.Dispose(); throw new ObjectDisposedException(nameof(ChatClient)); }
+            _tcp = tcp;
+            using var connectCancellation = cancellationToken.Register(() => tcp.Dispose());
+#endif
 
             // netstandard2.0 没有 ConnectAsync(host, port, token)，这里自己加超时
             Task connectTask = tcp.ConnectAsync(host, port);
@@ -157,6 +179,10 @@ namespace Chat.Client
 
             await connectTask.ConfigureAwait(false); // 连不上会在这里抛出真实异常
 
+#if LOGIC_NETWORK_TRANSPORT
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _disposed) != 0) { tcp.Dispose(); throw new ObjectDisposedException(nameof(ChatClient)); }
+#endif
             _tcp = tcp;
             _stream = tcp.GetStream();
             LineReader reader = new LineReader(_stream);
@@ -187,7 +213,12 @@ namespace Chat.Client
                 reader.MaxLineBytes = limit;
             }
 
+#if LOGIC_NETWORK_TRANSPORT
+            CancellationToken receiveToken = _cts.Token;
+            _receiveLoop = Task.Run(new Func<Task>(() => ReceiveLoopAsync(receiveToken)));
+#else
             _receiveLoop = Task.Run(new Func<Task>(() => ReceiveLoopAsync(_cts.Token)));
+#endif
 
             JsonValue reply;
             for (int retry = 0; ; retry++)
@@ -376,11 +407,19 @@ namespace Chat.Client
             }
 
             Close("客户端已释放");
+#if LOGIC_NETWORK_TRANSPORT
+            // A connect can still be waiting for WELCOME (_closed is initially one).
+            _tcp?.Dispose();
+            _stream?.Dispose();
+            _cts?.Dispose();
+            MessageReceived = null; ChannelEvent = null; Disconnected = null; RawNotification = null;
+            GameMessageReceived = null; GameRoomChanged = null; BoardMessageReceived = null; ScreenChanged = null;
+#endif
         }
 
         // ------------------------------------------------------------------ 内部实现
 
-        private async Task<JsonValue> RequestAsync(string command, List<(string Name, JsonValue Value)>? fields, CancellationToken cancellationToken)
+        private async Task<JsonValue> RequestAsync(string command, List<(string Name, JsonValue Value)>? fields, CancellationToken cancellationToken, string? rawFields = null)
         {
             if (_stream == null || !IsConnected)
             {
@@ -392,7 +431,8 @@ namespace Chat.Client
             List<(string Name, JsonValue Value)> body = fields ?? new List<(string, JsonValue)>();
             body.Add(("id", JsonValue.Of(id)));
 
-            string line = Wire.Serialize(command, JsonValue.Object(body.ToArray()));
+            string line = rawFields == null ? Wire.Serialize(command, JsonValue.Object(body.ToArray())) :
+                command + " " + rawFields.Substring(0, rawFields.Length - 1) + (rawFields.Length > 2 ? "," : "") + "\"id\":" + id.ToString(CultureInfo.InvariantCulture) + "}";
 
             // 发送前先按服务器下发的单次传输上限自检：超限的行会被服务器直接断开连接
             // （line_too_long）。与其等 10 秒超时、或者干脆被踢，不如立刻给出明确错误。
@@ -529,6 +569,9 @@ namespace Chat.Client
             {
                 return;
             }
+
+            if (command == Wire.CmdWelcome) ServerJson = payload.ToJson();
+            try { RawNotification?.Invoke(command, payload.ToJson()); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
 
             switch (command)
             {

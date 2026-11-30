@@ -75,6 +75,7 @@ namespace Chat.Demo
                 var backVideo=await owner.SetScreenVideoAsync(channel,"BV1xx411c7mD",3);
                 c.Check(backVideo.LiveRoomId==0 && backVideo.Page==3 && backVideo.PositionMs==0 && !backVideo.IsPlaying,"live to video clears room and resets timeline");
                 c.Check((await owner.SeekScreenAsync(channel,50)).PositionMs==50,"seek works again after returning to video");
+                await ResizeChecks(c,host,port,tag);
                 await RawChecks(c,host,port,channel,tag);
                 var removed=await owner.RemoveScreenAsync(channel); c.Check(!removed.Exists && removed.Version>reset.Version,"remove produces versioned tombstone");
                 await Error(c,()=>owner.CreateScreenAsync(channel,new ScreenPlacement(100001,0,0,0,1)),"bad_screen","coordinate upper bound");
@@ -96,6 +97,47 @@ namespace Chat.Demo
             }
             catch(Exception ex) { c.Check(false,"unexpected exception: "+ex); }
             return c.Report();
+        }
+        private static async Task ResizeChecks(Checker c,string host,int port,string tag)
+        {
+            string channel="size-"+tag;
+            using(var owner=new ChatClient()) using(var peer=new ChatClient()) using(var late=new ChatClient())
+            {
+                await owner.ConnectAsync(host,port,"sizehost-"+tag); await owner.JoinAsync(channel);
+                await peer.ConnectAsync(host,port,"sizepeer-"+tag); await peer.JoinAsync(channel);
+                var placement=new ScreenPlacement(1.25,-2.5,3.75,45.5,4.5);
+                var before=await owner.CreateScreenAsync(channel,placement);
+                var inbox=new AsyncInbox<ScreenSnapshot>(); peer.ScreenChanged+=inbox.Add;
+                var resized=await owner.ResizeScreenAsync(channel,8.25);
+                c.Check(ResizePreserved(before,resized,8.25),"owner resize preserves identity, XYZ/yaw and empty playback state");
+                var broadcast=await inbox.ReadAsync(TimeSpan.FromSeconds(2));
+                c.Check(broadcast?.Version==resized.Version && broadcast.Placement?.Width==8.25,"resize broadcasts authoritative width to channel peer");
+                await Error(c,()=>peer.ResizeScreenAsync(channel,9),"not_screen_owner","visitor cannot resize");
+                c.Check((await owner.RequestScreenSnapshotAsync(channel)).Version==resized.Version,"visitor resize rejection does not change version");
+                await owner.SetScreenVideoAsync(channel,"BV1xx411c7mD",3);
+                before=await owner.SeekScreenAsync(channel,12345);
+                resized=await owner.ResizeScreenAsync(channel,0.1);
+                c.Check(ResizePreserved(before,resized,0.1),"paused VOD resize accepts lower bound and preserves exact position/page");
+                before=await owner.PlayScreenAsync(channel); await Task.Delay(180);
+                resized=await owner.ResizeScreenAsync(channel,100);
+                c.Check(ResizePreserved(before,resized,100) && resized.PositionMs>=12450,"playing VOD resize accepts upper bound and allows natural time progression");
+                await late.ConnectAsync(host,port,"sizelate-"+tag); await late.JoinAsync(channel);
+                var snapshot=await late.RequestScreenSnapshotAsync(channel);
+                c.Check(snapshot.Version==resized.Version && snapshot.Placement?.Width==100 && snapshot.Placement.X==placement.X && snapshot.Placement.Y==placement.Y && snapshot.Placement.Z==placement.Z && snapshot.Placement.Yaw==placement.Yaw && snapshot.OwnerId==resized.OwnerId && snapshot.Bvid==resized.Bvid && snapshot.Page==3 && snapshot.IsPlaying && snapshot.PositionMs>=resized.PositionMs,"late TCP join receives resized placement and continuing VOD snapshot");
+                before=await owner.SetScreenLiveAsync(channel,123);
+                resized=await owner.ResizeScreenAsync(channel,6.125);
+                c.Check(ResizePreserved(before,resized,6.125),"playing live resize preserves room, playback and zero position");
+                before=await owner.PauseScreenAsync(channel);
+                resized=await owner.ResizeScreenAsync(channel,7);
+                c.Check(ResizePreserved(before,resized,7),"paused live resize preserves room, pause and zero position");
+            }
+        }
+        private static bool ResizePreserved(ScreenSnapshot before,ScreenSnapshot after,double width)
+        {
+            return after.Exists && after.Channel==before.Channel && after.OwnerId==before.OwnerId && after.OwnerName==before.OwnerName && after.Version==before.Version+1
+                && after.Placement?.Width==width && after.Placement.X==before.Placement?.X && after.Placement.Y==before.Placement.Y && after.Placement.Z==before.Placement.Z && after.Placement.Yaw==before.Placement.Yaw
+                && after.Bvid==before.Bvid && after.Page==before.Page && after.LiveRoomId==before.LiveRoomId && after.IsPlaying==before.IsPlaying
+                && (before.IsPlaying && before.LiveRoomId==0 ? after.PositionMs>=before.PositionMs && after.PositionMs-before.PositionMs<=Math.Max(0,after.ServerTimeMs-before.ServerTimeMs)+1000 : after.PositionMs==before.PositionMs);
         }
         private static async Task Error(Checker c,Func<Task> action,string expected,string label)
         { await Task.Delay(125); string actual="none"; try { await action(); } catch(ChatException ex) { actual=ex.Code; } c.Check(actual==expected,label+" ("+actual+")"); }
@@ -139,6 +181,24 @@ namespace Chat.Demo
                 }
                 var unchanged=await Raw(stream,reader,"SCREEN",JsonValue.Object(("id",requestId++),("channel",empty),("action","snapshot")));
                 c.Check(unchanged["screen"].GetInt64("version")==1 && unchanged["screen"].GetInt64("liveRoomId")==0,"raw rejected live payloads leave candidate uncommitted");
+                JsonValue[] invalidWidths={JsonValue.Null,JsonValue.Of("5"),JsonValue.Of(true),JsonValue.Object(),JsonValue.Of(0.099),JsonValue.Of(100.001),JsonValue.Parse("1e999"),JsonValue.Parse("-1e999")};
+                foreach(var width in invalidWidths)
+                {
+                    await Task.Delay(125);
+                    bad=await Raw(stream,reader,"SCREEN",JsonValue.Object(("id",requestId++),("channel",empty),("action","resize"),("width",width)));
+                    c.Check(bad.GetString("code")=="bad_screen","resize rejects invalid width: "+width.ToJson());
+                }
+                await Task.Delay(125);
+                bad=await Raw(stream,reader,"SCREEN",JsonValue.Object(("id",requestId++),("channel",empty),("action","resize")));
+                c.Check(bad.GetString("code")=="bad_screen","resize rejects missing width");
+                foreach(string field in new[]{"placement","x","yaw","url","bvid","roomId","version"})
+                {
+                    await Task.Delay(125);
+                    bad=await Raw(stream,reader,"SCREEN",JsonValue.Object(("id",requestId++),("channel",empty),("action","resize"),("width",5),(field,"forbidden")));
+                    c.Check(bad.GetString("code")=="bad_screen","resize rejects extra field "+field);
+                }
+                unchanged=await Raw(stream,reader,"SCREEN",JsonValue.Object(("id",requestId++),("channel",empty),("action","snapshot")));
+                c.Check(unchanged["screen"].GetInt64("version")==1 && unchanged["screen"]["placement"]["width"].AsDouble()==1 && unchanged["screen"].GetString("bvid")=="" && unchanged["screen"].GetInt64("liveRoomId")==0,"all rejected resize requests preserve version, width and media state");
                 // Write a real burst before awaiting replies; sequential round trips cannot
                 // exceed the rate limit on a higher-latency public tunnel.
                 var burst=new StringBuilder();

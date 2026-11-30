@@ -92,6 +92,16 @@ internal static class RegistrationTests
                 send = async request => { using var body = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync()); Check(body.RootElement.GetProperty("purpose").GetString() == (registering ? "register" : "login")); return Response(200, new { challenge_id = Id, image_png = Convert.ToBase64String(png), expires_in = 120 }); };
                 using var client = Client(); var challenge = await client.GetAccountChallengeAsync(User, registering); Check(challenge.CaptchaId == Id && challenge.ImagePng.SequenceEqual(png) && challenge.ExpiresInSeconds == 120);
             }
+            // A refused login captcha must not claim that public registration is closed.
+            send = _ => Task.FromResult(Response(403, new { error = Password }));
+            foreach (bool registering in new[] { false, true })
+            {
+                using var client = Client();
+                var failure = await Fails(async () => { await client.GetAccountChallengeAsync(User, registering); });
+                Check(failure.SafeMessage.Contains(registering ? "registration request refused" : "login captcha request refused"));
+                Check(registering || !failure.SafeMessage.Contains("registration"));
+                Check(!File.Exists(path));
+            }
             foreach (string image in new[] { "invalid", new string('A', 140000), Convert.ToBase64String(new byte[33]) })
             {
                 send = _ => Task.FromResult(Response(200, new { challenge_id = Id, image_png = image, expires_in = 120 })); using var client = Client();
