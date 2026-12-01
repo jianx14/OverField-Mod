@@ -1,5 +1,9 @@
 """Real TCP regression checks. Run after dotnet build -c Release; no persistent server."""
+import base64
 import hashlib
+import json
+import zlib
+import threading
 import os
 from pathlib import Path
 import shutil
@@ -45,8 +49,8 @@ def request(port, name, fragmented=False):
     with connect(port) as s:
         packet = frame(name)
         if fragmented:
-            for b in packet:
-                s.sendall(bytes([b]))
+            for offset in range(0, len(packet), 4):
+                s.sendall(packet[offset:offset + 4])
                 time.sleep(.002)
         else:
             s.sendall(packet)
@@ -98,6 +102,117 @@ def stop(process):
     process.stdin.close()
 
 
+def png(width=1, height=1, color=0):
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    raw = (b'\x00' + bytes([color, 0, 0, 255]) * width) * height
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+
+
+def resource_checks(port, root, sibling):
+    prefix = '@resources/emoji/'
+    def manifest():
+        status, body = request(port, prefix + 'manifest.json')
+        check(status == 0, 'manifest success')
+        return json.loads(body.decode('utf-8'))
+    check(manifest()['items'] == [], 'missing catalog directory has empty manifest')
+    folder = root / 'Resources' / 'emoji'
+    folder.mkdir(parents=True)
+    first, second = png(color=1), png(color=2)
+    (folder / '笑脸.png').write_bytes(first)
+    (folder / 'duplicate.PNG').write_bytes(first)
+    (folder / 'corrupt.png').write_bytes(first[:-8])
+    (folder / 'big.png').write_bytes(png(513, 1))
+    (folder / 'huge.jpg').write_bytes(b'x' * (131072 + 1))
+    (folder / ('a' * 65 + '.png')).write_bytes(second)
+    (folder / 'ignore.txt').write_bytes(second)
+    m = manifest()
+    h = hashlib.sha256(first).hexdigest()
+    check(m['version'] == 1 and len(m['items']) == 1 and m['items'][0]['hash'] == h
+          and m['items'][0]['size'] == len(first), 'validated bounded manifest deduplicates content and excludes bad images/names')
+    check(len(m['revision']) == 64 and manifest() == m, 'stable SHA256 catalog revision')
+    check(request(port, prefix + h, True) == (0, first), 'fragmented hash resource request returns exact bytes')
+    (folder / '新增.png').write_bytes(second)
+    m2 = manifest()
+    check(len(m2['items']) == 2 and m2['revision'] != m['revision'], 'resource addition changes revision without restart')
+    (folder / 'duplicate.PNG').unlink()
+    (folder / '笑脸.png').write_bytes(second)
+    m3 = manifest()
+    check(len(m3['items']) == 1 and m3['revision'] != m2['revision'], 'resource update changes manifest')
+    check(request(port, prefix + h)[0] == 1, 'old content hash never returns replaced bytes')
+    h2 = hashlib.sha256(second).hexdigest()
+    check(request(port, prefix + h2) == (0, second), 'updated content hash downloads correctly')
+    check(request(port, prefix + '0' * 64)[0] == 1, 'missing resource status 1')
+    check(request(port, '@resources/other/manifest.json')[0] == 1, 'unknown valid catalog status 1')
+    for name in ['@resources/../manifest.json', '@resources/Emoji/manifest.json',
+                 '@resources/' + 'a' * 33 + '/manifest.json', '@resources//manifest.json',
+                 '@resources/emoji/../hello.txt', '@resources/emoji/笑脸.png',
+                 '@resources/emoji/' + h2.upper(), '@resources/emoji/' + h2 + ':stream',
+                 '@resources\\emoji\\manifest.json', '@resources/emoji/manifest.json/extra']:
+        check(request(port, name)[0] == 2, 'invalid resource route rejected: ' + name)
+    # An opened write handle must prevent serving an inconsistent file snapshot.
+    with (folder / '新增.png').open('r+b') as writing:
+        check(request(port, prefix + h2) in [(0, second), (1, b'')], 'concurrent writer cannot produce mismatching hash bytes')
+    # Concurrent replacement must never make an old hash resolve to new bytes.
+    (folder / '笑脸.png').unlink()
+    halted = threading.Event()
+    def replace_repeatedly():
+        i = 0
+        while not halted.is_set():
+            try:
+                (folder / 'swap.tmp').write_bytes(first if i % 2 else second)
+                os.replace(folder / 'swap.tmp', folder / '新增.png')
+                i += 1
+            except PermissionError:
+                pass  # Server read handles intentionally deny writes/deletes.
+            halted.wait(.001)
+    writer = threading.Thread(target=replace_repeatedly)
+    writer.start()
+    try:
+        for i in range(12):
+            wanted, expected = (h, first) if i % 2 else (h2, second)
+            status, body = request(port, prefix + wanted)
+            check(status == 1 or (status == 0 and body == expected and hashlib.sha256(body).hexdigest() == wanted),
+                  'concurrent replacement retains requested content hash')
+    finally:
+        halted.set()
+        writer.join(timeout=4)
+        assert not writer.is_alive()
+    jpeg = base64.b64decode('/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD8qqKKKAP/2Q==')
+    (folder / 'photo.jpg').write_bytes(jpeg)
+    (folder / 'photo-copy.JPEG').write_bytes(jpeg)
+    (folder / 'broken-jpeg.jpg').write_bytes(jpeg[:-2])
+    jpg_hash = hashlib.sha256(jpeg).hexdigest()
+    check(sum(x['hash'] == jpg_hash for x in manifest()['items']) == 1,
+          'valid JPG and JPEG accepted and deduplicated')
+    check(request(port, prefix + jpg_hash) == (0, jpeg), 'JPEG original bytes download')
+    check(all(x['name'] != 'broken-jpeg' for x in manifest()['items']), 'truncated JPEG excluded')
+    # Capacity is a deterministic subset with no more than 128 unique hashes.
+    for i in range(140):
+        (folder / f'item{i:03d}.png').write_bytes(png(color=i))
+    capped = manifest()
+    check(len(capped['items']) == 128 and len({x['hash'] for x in capped['items']}) == 128,
+          'manifest capacity 128 unique resources')
+    link = folder / 'linked.png'
+    result = subprocess.run(['cmd', '/c', 'mklink', '/H', str(link), str(root / 'hello.txt')],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode == 0:
+        check(all(x['name'] != 'linked' for x in manifest()['items']), 'non-image hardlink is excluded')
+        link.unlink()
+    # A catalog junction is rejected before enumeration/opening outside files.
+    for path in folder.iterdir():
+        path.unlink()
+    folder.rmdir()
+    result = subprocess.run(['cmd', '/c', 'mklink', '/J', str(folder), str(sibling)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert result.returncode == 0
+    try:
+        check(request(port, prefix + 'manifest.json')[0] == 2, 'catalog junction rejected')
+    finally:
+        folder.rmdir()
+
+
 with tempfile.TemporaryDirectory(prefix='.tcp-verify-', dir=BASE) as temp:
     temp = Path(temp)
     root = temp / 'root'
@@ -106,6 +221,7 @@ with tempfile.TemporaryDirectory(prefix='.tcp-verify-', dir=BASE) as temp:
     sibling.mkdir()
     (sibling / 'secret.txt').write_bytes(b'OUTSIDE SECRET')
     (root / 'hello.txt').write_bytes(b'hello tcp\x00\xff')
+    (root / 'legacy.dll').write_bytes(b'MZ\x00legacy DLL\xff')
     (root / 'empty').touch()
     (root / 'nested').mkdir()
     (root / 'nested' / '\u4e2d\u6587.txt').write_bytes('UTF8 \u4e2d\u6587'.encode())
@@ -130,7 +246,9 @@ with tempfile.TemporaryDirectory(prefix='.tcp-verify-', dir=BASE) as temp:
         with (temp / 'server.log').open('wb') as log:
             process = start([port, root, 2, 1], log)
             ready(process, port)
+            resource_checks(port, root, sibling)
             check(request(port, 'hello.txt', True) == (0, b'hello tcp\x00\xff'), 'fragmented legacy request and binary bytes')
+            check(request(port, 'legacy.dll') == (0, b'MZ\x00legacy DLL\xff'), 'legacy DLL download bytes unchanged')
             check(request(port, 'empty') == (0, b''), 'zero length file')
             check(request(port, 'nested/\u4e2d\u6587.txt') == (0, 'UTF8 \u4e2d\u6587'.encode()), 'nested UTF8 file')
             check(request(port, 'missing')[0] == 1, 'missing status 1')

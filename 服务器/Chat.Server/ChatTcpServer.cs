@@ -16,6 +16,8 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
     private readonly ConcurrentDictionary<long, ClientSession> _sessions = new();
     private readonly GameRelay _games = new(options);
     private readonly ScreenRelay _screens = new(options, hub);
+    private readonly EmojiRelay _emojis = new(options, hub);
+    private readonly EmojiPrivateRelay _privateEmojis = new(options, hub);
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -192,6 +194,12 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
     {
         switch (command)
         {
+            case "EMOJIPRIVATE":
+                return _privateEmojis.Handle(session, payload);
+
+            case "EMOJI":
+                return _emojis.Handle(session, payload);
+
             case "SCREEN":
                 return _screens.Handle(session, payload);
 

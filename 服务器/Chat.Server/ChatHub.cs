@@ -11,6 +11,18 @@ internal sealed class ChatHub
     /// <summary>抢占昵称；返回 false 表示已被别的连接占用。</summary>
     public bool TryClaimNick(string nick, ClientSession session) => _nicks.TryAdd(nick, session);
 
+    // Exact nickname-table lookup, retaining the table's OrdinalIgnoreCase semantics.
+    public bool TryGetRegisteredNick(string nick, out ClientSession session)
+    {
+        if (_nicks.TryGetValue(nick, out var found) && found.Nick is not null && !found.SessionToken.IsCancellationRequested)
+        {
+            session = found;
+            return true;
+        }
+        session = null!;
+        return false;
+    }
+
     public void ReleaseNick(ClientSession session)
     {
         if (session.Nick is { } nick)

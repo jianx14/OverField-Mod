@@ -413,7 +413,7 @@ namespace Chat.Client
             _stream?.Dispose();
             _cts?.Dispose();
             MessageReceived = null; ChannelEvent = null; Disconnected = null; RawNotification = null;
-            GameMessageReceived = null; GameRoomChanged = null; BoardMessageReceived = null; ScreenChanged = null;
+            GameMessageReceived = null; GameRoomChanged = null; BoardMessageReceived = null; ScreenChanged = null; EmojiReceived = null;
 #endif
         }
 
@@ -575,6 +575,9 @@ namespace Chat.Client
 
             switch (command)
             {
+                case "EMOJIMSG":
+                    HandleEmojiLine(payload);
+                    return;
                 case "SCREENMSG":
                     HandleScreenLine(payload);
                     return;

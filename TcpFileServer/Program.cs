@@ -133,6 +133,16 @@ namespace TcpFileServer
                         await ReadExactAsync(stream, bytes, deadline.Token);
                         name = Utf8.GetString(bytes);
                     }
+                    if (name.StartsWith("@resources", StringComparison.Ordinal))
+                    {
+                        byte[] payload = await Task.Run(() =>
+                            ResourceCatalog.Get(name, _root, RejectReparsePoints, GetOpenedPath), shutdown);
+                        responseStarted = true;
+                        await WriteFrameAsync(stream, 0, payload.Length, null, shutdown);
+                        using var deadline = Deadline(shutdown);
+                        await stream.WriteAsync(payload.AsMemory(), deadline.Token);
+                        return;
+                    }
                     string full = ValidatePath(name);
                     await using var file = new FileStream(full, FileMode.Open, FileAccess.Read,
                         FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);

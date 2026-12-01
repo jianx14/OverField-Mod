@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../EmojiModule/EmojiStore.cs" Link="EmojiStore.cs" />
+    <Compile Include="../../EmojiModule/ResourceClient.cs" Link="ResourceClient.cs" />
+    <Compile Include="../../EmojiModule/EmojiTransport.cs" Link="EmojiTransport.cs" />
+    <Compile Include="../../EmojiModule/EmojiPrivateTransport.cs" Link="EmojiPrivateTransport.cs" />
+    <Compile Include="../../服务器/Chat.Protocol/ChatException.cs" Link="ChatException.cs" />
+    <Compile Include="../../服务器/Chat.Protocol/EmojiValidation.cs" Link="EmojiValidation.cs" />
+    <Reference Include="Newtonsoft.Json"><HintPath>../../libs/Newtonsoft.Json.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

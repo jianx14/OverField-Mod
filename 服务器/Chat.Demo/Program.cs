@@ -36,6 +36,8 @@ namespace Chat.Demo
                 return 0;
             }
 
+            if (options.SmokeEmoji) return await EmojiSmokeTest.RunAsync(options.Host, options.Port).ConfigureAwait(false);
+
             if (options.SmokeScreen)
             {
                 return await ScreenSmokeTest.RunAsync(options.Host, options.Port).ConfigureAwait(false);
@@ -309,6 +311,7 @@ namespace Chat.Demo
 
             public bool Smoke { get; private set; }
 
+            public bool SmokeEmoji { get; private set; }
             public bool SmokeScreen { get; private set; }
 
             public bool SmokeGame { get; private set; }
@@ -365,6 +368,9 @@ namespace Chat.Demo
                         case "--channel":
                             options.Channel = Value().TrimStart('#');
                             break;
+                        case "--smoke-emoji":
+                            options.SmokeEmoji = true;
+                            break;
                         case "--smoke-screen":
                             options.SmokeScreen = true;
                             break;
@@ -406,6 +412,7 @@ namespace Chat.Demo
                 Console.WriteLine("  --smoke-limits    单次传输上限专项自检（需服务器以 --max-line 512 --max-text 600 启动）");
                 Console.WriteLine("  --smoke-large     大消息自检（默认配置即可，验证 5 万字符的长消息）");
                 Console.WriteLine("  --smoke-game      游戏房间身份、私密转发、容量、断线关闭专项自检");
+                Console.WriteLine("  --smoke-emoji     自定义表情上传、广播、下载、权限及限额自检");
                 Console.WriteLine("  --smoke-screen    屏幕权威控制、快照、数值限制与房主离开专项自检");
                 Console.WriteLine("  --help            显示本帮助");
             }

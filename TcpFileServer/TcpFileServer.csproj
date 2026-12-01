@@ -13,4 +13,7 @@
 		<SelfContained>false</SelfContained>
 	</PropertyGroup>
 
+	<ItemGroup>
+		<Compile Include="..\服务器\Chat.Protocol\EmojiValidation.cs" Link="EmojiValidation.cs" />
+	</ItemGroup>
 </Project>

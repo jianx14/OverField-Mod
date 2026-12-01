@@ -51,7 +51,7 @@ namespace Chat.Client
             Raise(Disconnected, reason);
             // Event sources must release collectible consumer delegates even if a module forgot to unsubscribe.
             MessageReceived = null; ChannelEvent = null; Disconnected = null;
-            GameMessageReceived = null; GameRoomChanged = null; BoardMessageReceived = null; ScreenChanged = null; JsonNotification = null;
+            GameMessageReceived = null; GameRoomChanged = null; BoardMessageReceived = null; ScreenChanged = null; EmojiReceived = null; JsonNotification = null;
         }
         public void Dispose() => Invalidate("兼容客户端已释放");
         public Task ConnectAsync(string host, int port, string nick, CancellationToken cancellationToken = default) =>
@@ -105,6 +105,7 @@ namespace Chat.Client
             JsonValue p = JsonValue.Parse(json);
             switch (command)
             {
+                case "EMOJIMSG": HandleEmojiLine(p); break;
                 case "SCREENMSG": HandleScreenLine(p); break;
                 case "BOARDMSG": HandleBoardLine(p); break;
                 case Wire.CmdWelcome: SetServer(p); break;
