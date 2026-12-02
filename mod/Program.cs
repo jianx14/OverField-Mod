@@ -7,7 +7,7 @@ using UnityEngine;
 
 
 
-[assembly: MelonInfo(typeof(Core), "overfiled mod 仅供学习，请误外传", "1.0.0", "兼雪")]
+[assembly: MelonInfo(typeof(Core), "OverField-Mod 仅供学习，请误外传", "1.0.0", "兼雪")]
 [assembly: MelonPlatformDomain(MelonPlatformDomainAttribute.CompatibleDomains.IL2CPP)]
 
 namespace mod;

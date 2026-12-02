@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $mods = (Resolve-Path -LiteralPath $ModsDirectory).ProviderPath
 if (!(Test-Path -LiteralPath (Join-Path $mods 'mod.dll') -PathType Leaf)) {
-    throw 'Select the Mods directory containing the installed overfiled-mod mod.dll.'
+    throw 'Select the Mods directory containing the installed OverField-Mod mod.dll.'
 }
 $source = (Resolve-Path -LiteralPath $ModuleFile).ProviderPath
 $cache = Join-Path $mods 'cache'
