@@ -3,7 +3,7 @@ using System.Text.Json;
 using HarmonyLib;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(OverField.PrivateServer.PrivateServerMod), "OverField Local Server Redirect", "0.8.1", "Local")]
+[assembly: MelonInfo(typeof(OverField.PrivateServer.PrivateServerMod), "OverField Local Server Redirect", "0.9.6", "Local")]
 [assembly: MelonPlatformDomain(MelonPlatformDomainAttribute.CompatibleDomains.IL2CPP)]
 
 namespace OverField.PrivateServer;
@@ -60,9 +60,12 @@ public sealed class PrivateServerMod : MelonMod
                 ?? throw new InvalidDataException("Config is null");
             // OF_SF binds its own authenticated game process to a local verification gateway.
             // Return before *all* patches: even disabled Lolo configs used to suppress guides.
-            if (LoginBackendPolicy.UseExternalLauncher(settings.LoginBackend))
+            bool explicitLauncher = LoginBackendPolicy.UseExternalLauncher(settings.LoginBackend);
+            bool detectedLauncher = LoginBackendPolicy.HasLauncherStartupMarkers(Environment.GetEnvironmentVariable);
+            if (explicitLauncher || detectedLauncher)
             {
                 _externalLauncher = true;
+                if (detectedLauncher) MelonLogger.Msg("[PrivateServer] OF_SF launcher startup markers detected; configured backend suspended for this process.");
                 MelonLogger.Msg("[PrivateServer] OF_SF launcher owns login/dispatch/game gateway. Lolo patches are inactive; launch this client through OF_SF Launcher.");
                 return;
             }
@@ -79,7 +82,7 @@ public sealed class PrivateServerMod : MelonMod
                 _ofsfEndpoint = settings.OFSFEndpoint;
                 _accountSetup = new OFSFAccountSetup(Path.Combine(Path.GetDirectoryName(path)!, "ofsf-account.json"), () => _ofsf!.LoginAsync());
                 var port = _ofsf.StartGameBridge();
-                _dispatch = new OFSFDispatch(gameRoot, port);
+                _dispatch = new OFSFDispatch(gameRoot, port, _ofsf.GetPhotoAsync);
                 _dispatch.Start();
                 settings.BaseUrl = _dispatch.BaseUrl;
                 settings.GatewayHost = "127.0.0.1";
@@ -157,8 +160,10 @@ public sealed class PrivateServerMod : MelonMod
             if (direct)
             {
                 AutoLogin.Install(HarmonyInstance, () => _accountSetup!.LoginAsync(), _dispatch!.ChannelName);
-                if (_dispatch.ChannelName == "steam")
-                    OFSFSteamConfig.Install(_dispatch.BaseUrl, _dispatch.ProgramBuild);
+                DefaultRegionSelection.Install(HarmonyInstance);
+                try { SceneFashionCompatibility.Install(HarmonyInstance); }
+                catch (Exception ex) { MelonLogger.Warning("[PrivateServer] Other-player fashion compatibility unavailable: " + ex.GetType().Name); }
+                // Do not probe lazy game singletons during startup. Instance getters may create them.
                 MelonLogger.Msg("[PrivateServer] OFSFDirect active: " + _dispatch.ChannelName + " (" + _dispatch.ProgramBuild + "); SDK hooks and local dispatch ready.");
             }
             else if (settings.AutoLogin)
@@ -191,6 +196,7 @@ public sealed class PrivateServerMod : MelonMod
         catch (Exception e)
         {
             AutoLogin.Stop();
+            DefaultRegionSelection.Stop();
             HarmonyInstance.UnpatchSelf();
             _tunnel?.Dispose();
             _tunnel = null;
@@ -243,12 +249,18 @@ public sealed class PrivateServerMod : MelonMod
         AutoLogin.Tick();
     }
 
-    public override void OnGUI() { if (!_externalLauncher) _registrationUi?.OnGUI(); }
+    public override void OnGUI()
+    {
+        if (_externalLauncher) return;
+        if (_registrationUi != null) _registrationUi.OnGUI();
+        else if (_ofsf != null) OFSFLoginProgressUI.Draw(AutoLogin.ProgressMessage);
+    }
 
     public override void OnDeinitializeMelon()
     {
         if (_externalLauncher) return;
         AutoLogin.Stop();
+        DefaultRegionSelection.Stop();
         _tunnel?.Dispose();
         _tunnel = null;
         _dispatch?.Dispose(); _dispatch = null;

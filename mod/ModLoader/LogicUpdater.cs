@@ -144,14 +144,19 @@ namespace ModLoader
         // ================================================================
         //  初始化
         // ================================================================
+        private bool _initialized;
+
         public void Initialize()
         {
+            // 宿主主线程调用；重复初始化不得重新加载缓存或重复启动检查。
+            if (_initialized) return;
+            _initialized = true;
             LoadLocalCache();
 
-            if (EnableAutoCheck)
-            {
-                _ = CheckAndUpdateAllAsync();
-            }
+            // 每次宿主启动检查一次，与后续定时检查开关独立。
+            // 网络操作异步执行，模块激活仍由 Tick 在游戏主线程提交。
+            MelonLogger.Msg("[Updater] 启动热更新：检查远程模块一次");
+            _ = CheckAndUpdateAllAsync();
         }
 
         public void Tick()

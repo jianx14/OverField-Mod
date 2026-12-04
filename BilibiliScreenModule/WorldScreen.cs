@@ -70,7 +70,13 @@ internal sealed class WorldScreen : IDisposable
                 _audio.minDistance = 2; _audio.maxDistance = 30;
                 _player = _root.AddComponent<VideoPlayer>();
                 _player.playOnAwake = false; _player.source = VideoSource.Url;
-                _errorHandler = new Action<VideoPlayer, string>((_, _) => Error = "本机视频解码失败；请重试视频（详细错误见 Unity Player.log）");
+                _errorHandler = new Action<VideoPlayer, string>((_, detail) =>
+                {
+                    // Unity messages can include signed/capability URLs; expose only the error code.
+                    var code = System.Text.RegularExpressions.Regex.Match(detail ?? "", @"\b0x[0-9a-fA-F]{8}\b");
+                    Error = "本机媒体读取或解码失败" + (code.Success ? "（" + code.Value + "）" : "")
+                        + "；请重试视频（详细错误见 Unity Player.log）";
+                });
                 _player.errorReceived += _errorHandler;
                 _seekHandler = new Action<VideoPlayer>(_ => _sync.Complete(Time.unscaledTime));
                 _player.seekCompleted += _seekHandler;

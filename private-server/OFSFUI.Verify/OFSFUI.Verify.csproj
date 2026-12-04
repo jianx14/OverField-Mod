@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../ClientRedirect/ScenePacketDiagnostics.cs" Link="ScenePacketDiagnostics.cs" />
     <Compile Include="../ClientRedirect/OFSFRegistrationUI.cs" Link="OFSFRegistrationUI.cs" />
     <!-- Link the real safe-exception contract too. No transport is instantiated. -->
     <Compile Include="../ClientRedirect/OFSFClient.cs" Link="OFSFClient.cs" />

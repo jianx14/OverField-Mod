@@ -334,6 +334,10 @@ public static partial class CameraOrbitSystem
         Cursor.visible = enableControl;
     }
 
+    private static bool IsTypingInOrbitUI() => EventSystem.current != null &&
+        EventSystem.current.currentSelectedGameObject != null &&
+        EventSystem.current.currentSelectedGameObject.GetComponent<InputField>() != null;
+
     private static void TickInput()
     {
         if (!IsActive) return;
@@ -440,6 +444,11 @@ public static partial class CameraOrbitSystem
 
         // 2. 正常 UI 拖拽和输入逻辑
         HandleUIDrag();
+        if (!IsTypingInOrbitUI() && Input.GetKeyDown(KeyCode.Tab))
+        {
+            SetEditorCameraControl(!IsCameraControlEnabled);
+            return;
+        }
 
         // 录制逻辑
         if (_isRecording && TipMsgCore.i != null && TipMsgCore.i.mainplayer != null)
@@ -464,9 +473,12 @@ public static partial class CameraOrbitSystem
 
         if (!IsCameraControlEnabled) return;
 
-        bool isTyping = EventSystem.current != null && EventSystem.current.currentSelectedGameObject != null
-                        && EventSystem.current.currentSelectedGameObject.GetComponent<InputField>() != null;
-        if (isTyping) return;
+        if (IsTypingInOrbitUI()) return;
+
+        if (!_cleanFrame && Input.GetKeyDown(KeyCode.Alpha1))
+            SetEditorTrackVisibility(!IsTrackVisible);
+        if (Input.GetKeyDown(KeyCode.Alpha2))
+            SetEditorLookAtPlayer(!IsLookAtPlayer);
 
         if (CameraSystem.Instance?._MainCameraController != null && !CameraSystem.Instance._MainCameraController.enabled)
             CameraSystem.Instance._MainCameraController.LateUpdate();
@@ -792,7 +804,7 @@ public static partial class CameraOrbitSystem
         }, 30, 30);
         minBtn.GetComponent<Image>().color = new Color(0.3f, 0.3f, 0.3f);
 
-        CreateText(_panelObj.transform, "Hint", "左键拖点 | 右键空白加点 | 右键点删点 | 滚轮缩放", 12, Color.yellow, new Vector2(0, -40), new Vector2(640, 20));
+        CreateText(_panelObj.transform, "Hint", "Tab 交还 | 1 轨迹 | 2 看向角色 | 左键拖点 | 右键加删点 | 滚轮缩放", 12, Color.yellow, new Vector2(0, -40), new Vector2(640, 20));
         _infoText = CreateText(_panelObj.transform, "Info", "", 14, Color.cyan, new Vector2(0, -65), new Vector2(640, 25));
 
         CreateButton(_panelObj.transform, "选择观看目标", new Vector2(0, -100), () => { ShowTargetSelect(); }, 620, 30);
@@ -881,7 +893,7 @@ public static partial class CameraOrbitSystem
         CreateText(_panelObj.transform, "PersonListTitle", "人物点 (点≡拖拽):", 14, Color.gray, new Vector2(160, -680), new Vector2(300, 20));
         BuildScrollList(_panelObj.transform, new Vector2(160, -700), 310, 160, out _personPointListContent, out _personPointListContentRect);
 
-        var quitBtn = CreateButton(_panelObj.transform, "退出并恢复", new Vector2(0, -890), () => { StopSystem(); }, 640, 40);
+        var quitBtn = CreateButton(_panelObj.transform, "退出并恢复 (F10)", new Vector2(0, -890), () => { StopSystem(); }, 640, 40);
         quitBtn.GetComponent<Image>().color = new Color(0.7f, 0.2f, 0.2f);
 
         _floatingBallObj = new GameObject("FloatingBall");

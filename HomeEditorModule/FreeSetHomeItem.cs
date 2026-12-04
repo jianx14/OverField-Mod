@@ -49,6 +49,13 @@ namespace HomeEditorModule.Core
             // FK owns character movement; the shared flight path also consumes arrow keys.
             bool fk = AutoHomeItem.Stute == Stute_AutoHomeItem.Fking;
             if (fk) canfly = false;
+            // 编辑模式内切换飞行，每次按下只切换一次。
+            if (!fk && msg.Length == 0 && Input.GetKeyDown(KeyCode.Alpha3))
+            {
+                canfly = !canfly;
+                stc.Log("飞行模式:" + canfly);
+                EditorBridge.Y = plyer.transform.position.y;
+            }
 
             if (canfly)
             {

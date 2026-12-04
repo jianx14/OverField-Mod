@@ -20,10 +20,20 @@ public sealed class OFSFDispatch : IDisposable
 {
     private const string Prefix = "PackageManifest_DefaultPackage";
     // Exact program identities from upstream channel_policy.py; never infer a channel from a prefix.
-    private sealed record Channel(string Name, string Build, bool EmptyLoginList = false, bool Steam = false);
+    private sealed record Channel(string Name, string Build, bool EmptyLoginList = false);
     private static readonly Channel[] Channels = {
-        new("taptap", "2026-10-21-14-05-50"), new("bilibili", "2026-10-21-14-06-13", EmptyLoginList: true),
-        new("steam", "2026-10-24-12-00-58", Steam: true)
+        new("taptap", "2026-10-21-14-05-50"), new("bilibili", "2026-10-21-14-06-13", EmptyLoginList: true)
+    };
+    // Original resource identities from the companion client_build_catalog and Bili descriptor.
+    // Recognition alone cannot authorize another resource edition or launcher-generated calendar.
+    internal sealed record ResourceIdentity(string BaseDigest, string PatchDigest, int BundleCount);
+    private static ResourceIdentity OriginalResources(string build, string patch) => (build, patch) switch
+    {
+        ("2026-10-21-14-05-50", "2026-11-07-22-39-35") => new("cb7dd3bb6e9ed0702ceb3c1ca96f43998d4af904327ba4c349224947d976f8be", "8c467ba267e06ffa4cd6e3dcb2326a6afc403c7f5e1c2dc18bcc1e83410204d9", 8936),
+        ("2026-10-21-14-05-50", "2026-11-25-10-44-03") => new("cb7dd3bb6e9ed0702ceb3c1ca96f43998d4af904327ba4c349224947d976f8be", "7c1d25a4b2efcc802a45e841cf95ae8438f317d68dd1e37ce2c6eee8ab707de6", 8936),
+        ("2026-10-21-14-05-50", "2026-11-25-19-54-41") => new("cb7dd3bb6e9ed0702ceb3c1ca96f43998d4af904327ba4c349224947d976f8be", "c5c6219f13c7cbac864e4cb04929979997fbe22e0d137ce5023edc89f52668c5", 8936),
+        ("2026-10-21-14-06-13", "2026-11-25-19-54-31") => new("c2e09ac78f589ca1c84260c25d36cc5eb3534a9a7e1c2b155e5d195f5608c326", "254efb92ca46620ff3ea3d000ea1494c772acaccdaad4f5b48ca0e674c7b464c", 8936),
+        _ => throw new InvalidDataException("Unsupported original resource version for this channel. Install matching complete CN 1.1.12 resources; no files are downloaded.")
     };
     private readonly Channel channel;
     public string ProgramBuild => channel.Build;
@@ -44,55 +54,43 @@ public sealed class OFSFDispatch : IDisposable
     public int MissingBundleCount { get; private set; }
     private sealed record Asset(string Path, long Size, string Digest, bool Bundle);
 
-    public OFSFDispatch(string gameRoot, int gatewayPort)
+    private readonly Func<string, CancellationToken, Task<byte[]?>>? photoFetcher;
+    public OFSFDispatch(string gameRoot, int gatewayPort) : this(gameRoot, gatewayPort, null, null) { }
+    public OFSFDispatch(string gameRoot, int gatewayPort, Func<string, CancellationToken, Task<byte[]?>> photoFetcher)
+        : this(gameRoot, gatewayPort, null, photoFetcher) { }
+
+    // Synthetic fixtures supply trusted digests without weakening the public production constructor.
+    internal OFSFDispatch(string gameRoot, int gatewayPort, ResourceIdentity? fixtureIdentity,
+        Func<string, CancellationToken, Task<byte[]?>>? photoFetcher = null)
     {
         if (gatewayPort < 1 || gatewayPort > 65535) throw new ArgumentOutOfRangeException(nameof(gatewayPort));
         this.gatewayPort = gatewayPort;
+        this.photoFetcher = photoFetcher;
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameRoot));
         EnsureSafe(root);
         string build = ReadText(Path.Combine(root, "version"));
+        if (build == "2026-10-24-12-00-58")
+            throw new InvalidDataException("Steam international 1.0.9 is unsupported by OF_SF. Use TapTap or Bilibili CN 1.1.12 instead.");
         channel = Channels.SingleOrDefault(c => c.Build == build)
-            ?? throw new InvalidDataException("Unsupported program build. Only the verified TapTap, Bilibili and Steam PC builds can mount local resources.");
+            ?? throw new InvalidDataException("Unsupported program build. Only TapTap and Bilibili CN 1.1.12 can mount local resources.");
         string data = Path.Combine(root, "launcher_Data");
         string cache = Path.Combine(data, "yoo", "DefaultPackage");
         string streaming = Path.Combine(data, "StreamingAssets", "yoo", "DefaultPackage");
         string manifests = Path.Combine(cache, "ManifestFiles");
         string versionFile = Path.Combine(manifests, Prefix + ".version");
-        // HostPlayMode's selected version is authoritative, never a timestamp/directory sort.
-        // Upstream Steam keeps official launcher_Data and ships its base manifest before the first update.
-        bool packagedSteam = channel.Steam && !File.Exists(versionFile);
-        if (packagedSteam) versionFile = Path.Combine(streaming, Prefix + ".version");
-        string patch;
-        byte[] active;
-        try
-        {
-            patch = ReadText(versionFile);
-            if (!Regex.IsMatch(patch, @"\A[2-4][0-9]{3}(?:-[0-9]{2}){5}\z")) throw new InvalidDataException("Invalid active resource version.");
-            // Only these Steam resource versions are identified by upstream client_build_catalog.
-            if (channel.Steam && (packagedSteam ? patch != channel.Build :
-                patch != channel.Build && patch != "2026-11-25-17-28-12"))
-                throw new InvalidDataException("Unrecognized installed Steam resource version.");
-            AddMetadata(versionFile);
-            active = AddManifest(Path.GetDirectoryName(versionFile)!, patch);
-        }
-        catch (Exception ex) when (channel.Steam && ex is IOException or InvalidDataException or UnauthorizedAccessException)
-        {
-            throw new InvalidDataException("Steam local resources cannot be mounted: a reliable installed active manifest and matching hash are required in launcher_Data/yoo/DefaultPackage/ManifestFiles, or the official packaged base manifest in launcher_Data/StreamingAssets/yoo/DefaultPackage before the first update. No resource version is guessed and no files are downloaded.", ex);
-        }
+        // HostPlayMode selection is authoritative. CN clients require the installed cache;
+        // never guess a version or substitute packaged/foreign-channel resources.
+        string patch = ReadText(versionFile);
+        var original = OriginalResources(build, patch); // Policy is enforced even in synthetic fixtures.
+        var identity = fixtureIdentity ?? original;
+        AddMetadata(versionFile);
+        byte[] active = AddManifest(manifests, patch, identity.PatchDigest);
+        AddManifest(streaming, channel.Build, identity.BaseDigest);
         CurrentVersion = channel.Build + "_" + patch;
-        string packagedVersion = Path.Combine(streaming, Prefix + ".version");
-        if (File.Exists(packagedVersion))
-        {
-            string baseVersion = ReadText(packagedVersion);
-            if (channel.Steam && baseVersion != channel.Build)
-                throw new InvalidDataException("Steam packaged resources must identify the official base version 2026-10-24-12-00-58; no alternate layout or resource version is guessed.");
-            if (Regex.IsMatch(baseVersion, @"\A[0-9A-Za-z.-]+\z") && baseVersion != patch)
-                AddManifest(streaming, baseVersion);
-        }
         // YooAsset file table: bundle name, flags, 32-byte content MD5, CRC32, UInt64 size.
         string table = Encoding.Latin1.GetString(active);
         var entries = Regex.Matches(table, @"\.bundle[\s\S]{4}\x20\x00([a-f0-9]{32})\x08\x00[a-f0-9]{8}([\s\S]{8})");
-        if (entries.Count == 0) throw new InvalidDataException("Active manifest contains no bundle file table.");
+        if (entries.Count != identity.BundleCount) throw new InvalidDataException("Active manifest bundle count does not match this resource edition.");
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (Match entry in entries)
         {
@@ -109,6 +107,7 @@ public sealed class OFSFDispatch : IDisposable
             if (found == null) { MissingBundleCount++; continue; }
             assets.Add(name, new Asset(found, size, digest, true));
         }
+        if (MissingBundleCount != 0) throw new InvalidDataException("Complete installed resources are required; active bundles are missing or wrong-sized. No files are downloaded.");
     }
 
     public void Start()
@@ -192,6 +191,31 @@ public sealed class OFSFDispatch : IDisposable
                 }
                 Array.Clear(discard, 0, discard.Length);
             }
+            if (request[1].StartsWith("/private-game/photos/", StringComparison.Ordinal))
+            {
+                string leaf = request[1][21..];
+                string code = leaf.StartsWith("thumb/", StringComparison.Ordinal) ? leaf[6..] : leaf;
+                if (!Regex.IsMatch(code, @"\A[1-9][0-9]{0,18}\z") || !long.TryParse(code, out _) || photoFetcher == null)
+                { await Reply(output, 404, new { error = "photo not found" }, head, ct); return; }
+                if (method is not ("GET" or "HEAD") || headers.ContainsKey("Content-Length") || headers.ContainsKey("Range"))
+                { await Reply(output, 405, new { error = "unsupported photo request" }, head, ct); return; }
+                byte[]? photo;
+                try
+                {
+                    using var photoTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    photoTimeout.CancelAfter(TimeSpan.FromSeconds(15));
+                    photo = await photoFetcher("/private/photos/" + leaf, photoTimeout.Token).WaitAsync(photoTimeout.Token).ConfigureAwait(false);
+                    if (photo != null && (photo.Length < 12 || photo.Length > 2 * 1024 * 1024 ||
+                        Encoding.ASCII.GetString(photo, 0, 4) != "RIFF" || Encoding.ASCII.GetString(photo, 8, 4) != "WEBP"))
+                        throw new InvalidDataException("Invalid photo");
+                }
+                catch (Exception)
+                { await Reply(output, 503, new { error = "photo unavailable" }, head, ct); return; }
+                if (photo == null) { await Reply(output, 404, new { error = "photo not found" }, head, ct); return; }
+                await output.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {photo.Length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"), ct);
+                if (!head) await output.WriteAsync(photo, ct);
+                return;
+            }
             string route = request[1].Split('?')[0];
             // Reject encoding rather than normalize it; the complete resource surface uses ASCII leaves.
             if (!route.StartsWith('/') || route.Contains('%') || route.Contains('\\') || route.Contains("..") || route.Any(c => c < 32))
@@ -204,13 +228,6 @@ public sealed class OFSFDispatch : IDisposable
                 string name = route.StartsWith(resourcePrefix, StringComparison.Ordinal) ? route[resourcePrefix.Length..] : "";
                 if (!assets.TryGetValue(name, out Asset? asset)) { await Reply(output, 404, new { error = "resource not found" }, head, ct); return; }
                 await Resource(output, asset, headers.GetValueOrDefault("Range"), head, ct);
-                return;
-            }
-            // Steam's successful login discovery is an HTTP 200 with zero bytes, not JSON null.
-            if (channel.Steam && route == "/dispatch/get_login_url_list")
-            {
-                if (method is not ("POST" or "GET" or "HEAD")) { await Reply(output, 405, new { error = "method not allowed" }, head, ct); return; }
-                await SendHeader(output, 200, 0, "application/json; charset=utf-8", "", ct);
                 return;
             }
             object? body = Dispatch(route);
@@ -232,9 +249,9 @@ public sealed class OFSFDispatch : IDisposable
             is_server_open = true, text = "", client_log_tcp_ip = "", client_log_tcp_port = 0, currentVersion = CurrentVersion,
             photo_share_cdn_url = BaseUrl + "/private-game/photos" },
         "/dispatch/client_hot_update" => new { status = true, message = "success", hotOssUrl = BaseUrl + "/Resources", currentVersion = CurrentVersion,
-            server = "private", server_id = "10001", ssAppId = channel.Steam ? "00000000000000000000000000000000" : "",
-            ssServerUrl = channel.Steam ? BaseUrl : "", open_gm = false, open_error_log = false,
-            open_netConnecting_log = false, ipAddress = "", payUrl = "", isTestServer = false, error_log_level = 2, open_cs = false },
+            server = "private", server_id = "10001", ssAppId = "",
+            ssServerUrl = "", open_gm = false, open_error_log = false,
+            open_netConnecting_log = false, ipAddress = "", payUrl = "", isTestServer = false, error_log_level = 2, open_cs = false, serverTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
         _ => null
     };
 
@@ -303,11 +320,13 @@ public sealed class OFSFDispatch : IDisposable
         using var hash = SHA256.Create();
         assets[Path.GetFileName(path)] = new Asset(path, file.Length, Convert.ToHexString(hash.ComputeHash(file)).ToLowerInvariant(), false);
     }
-    private byte[] AddManifest(string directory, string version)
+    private byte[] AddManifest(string directory, string version, string expectedDigest)
     {
         string path = Path.Combine(directory, Prefix + "_" + version + ".bytes");
         EnsureSafe(path);
         byte[] blob = File.ReadAllBytes(path);
+        if (!string.Equals(Convert.ToHexString(SHA256.HashData(blob)), expectedDigest, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Unexpected original manifest SHA256 digest.");
         string hashPath = Path.ChangeExtension(path, ".hash");
         if (!string.Equals(ReadText(hashPath), Convert.ToHexString(MD5.HashData(blob)), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Active manifest hash mismatch.");

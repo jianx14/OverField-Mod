@@ -8,6 +8,8 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Retired: startup snapshots invoked lazy native singleton getters (0.9.4 regression). -->
+    <Compile Remove="SceneDiagnostics.cs" />
     <Reference Include="MelonLoader"><HintPath>../../libs/MelonLoader.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="0Harmony"><HintPath>../../libs/0Harmony.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>../../libs/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>

@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
     <AssemblyName>GameOptimizerModule</AssemblyName><Version>1.2.1</Version>
-    <ModuleId>game_optimizer</ModuleId><ModulePriority>50</ModulePriority><ModuleNotes>自适应画质、帧率控制与后台降耗</ModuleNotes>
+    <ModuleId>game_optimizer</ModuleId><ModulePriority>50</ModulePriority><ModuleEnabled>false</ModuleEnabled><ModuleNotes>自适应画质、帧率控制与后台降耗</ModuleNotes>
     <GenerateDependencyFile>false</GenerateDependencyFile><ProduceReferenceAssembly>false</ProduceReferenceAssembly>
   </PropertyGroup>
   <ItemGroup>

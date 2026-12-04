@@ -67,6 +67,8 @@ internal static class Program
         Run("single/bulk mutual exclusion in both directions", MutualExclusion);
         Run("Tick commits successful update on caller thread", TickCommit);
         Run("cache disabled repeat check does not redownload", RepeatWithoutCache);
+        Run("startup updates once with periodic checks disabled", () => StartupOnce(false));
+        Run("startup updates once with periodic checks enabled", () => StartupOnce(true));
         Console.WriteLine($"PASS {Passed}/{Passed} scenarios; artifacts: {Root}");
     }
     static void Run(string name, Action action)
@@ -241,6 +243,37 @@ internal static class Program
         Assert(ReferenceEquals(instance, Loader.GetModule(remote.Id)) && Probe.Events.Count == 0, "unchanged module reloaded");
         Assert(!Directory.Exists(updater.CacheDir), "cache disabled but files written");
     }
+    static void StartupOnce(bool periodic)
+    {
+        var updater = Updater("startup-" + periodic);
+        updater.EnableAutoCheck = periodic;
+        updater.AutoCheckInterval = 300f;
+        var cached = Remote("startup-cache", Fixture);
+        Directory.CreateDirectory(updater.CacheDir);
+        File.WriteAllBytes(updater.GetModuleCachePath(cached.Id), Fixture);
+        File.WriteAllBytes(updater.ManifestCachePath, Manifest(cached));
+        var remote = Remote("startup-remote", Fixture);
+        using var server = Files(remote, Fixture); updater.ServerEndpoints = new[] { server.Endpoint };
+        int mainThread = Environment.CurrentManagedThreadId;
+        updater.Initialize();
+        var cachedInstance = Loader.GetModule(cached.Id);
+        Assert(cachedInstance != null, "startup did not load local cache immediately");
+        updater.Initialize();
+        Assert(ReferenceEquals(cachedInstance, Loader.GetModule(cached.Id)), "reinitialization reloaded cache");
+        Wait(() => { updater.Tick(); return Loader.HasModule(remote.Id) && !updater.IsChecking; }, "startup update did not complete");
+        Assert(server.RequestCount == 2, "startup must fetch one manifest and one DLL");
+        Assert(Probe.LoadThreads[Id(Loader.GetModule(remote.Id))] == mainThread, "startup OnLoad ran off main thread");
+        updater.Initialize();
+        Assert(!updater.IsChecking, "completed startup restarted on reinitialization");
+        for (int i = 0; i < 60; i++) updater.Tick();
+        Assert(server.RequestCount == 2, "ordinary frames repeated startup request");
+        Set(updater, "_checkTimer", updater.AutoCheckInterval);
+        updater.Tick();
+        if (periodic)
+            Wait(() => { updater.Tick(); return server.RequestCount == 3 && !updater.IsChecking; }, "periodic checks stopped after startup");
+        else
+            Assert(!updater.IsChecking && server.RequestCount == 2, "disabled periodic check contacted server");
+    }
     static void Pump(LogicUpdater updater, Task task) => Wait(() => { updater.Tick(); return task.IsCompleted; }, "update did not finish");
     static void Wait(Func<bool> condition, string failure)
     {
@@ -280,6 +313,7 @@ internal static class Program
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
                 catch (SocketException) when (stop.IsCancellationRequested) { }
+                catch (ObjectDisposedException) when (stop.IsCancellationRequested) { }
             });
         }
         static async Task Exact(NetworkStream stream, byte[] bytes, CancellationToken token)

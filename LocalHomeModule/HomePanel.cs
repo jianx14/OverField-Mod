@@ -20,7 +20,7 @@ internal sealed partial class HomePanel : IDisposable
     private Vector2 mouseStart, windowStart;
     private Text status=null!, notice=null!, selection=null!;
     private InputField config=null!, x=null!, y=null!, z=null!, pitch=null!, yaw=null!, roll=null!, scale=null!, step=null!, angle=null!;
-    private bool requested=true;
+    private bool requested=false;
     internal void SetVisible(bool value)
     {
         requested=value;

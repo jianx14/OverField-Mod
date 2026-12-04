@@ -11,7 +11,9 @@ internal sealed partial class ScreenRuntime
     private PlaylistMetadata? _metadata;
     // Metadata is local work, independent of the channel epoch. Always deliver its finally cleanup.
     private readonly ConcurrentQueue<Action> _metadataQueue = new();
-    private bool _playlistPage, _metadataBusy, _libraryReady;
+    private bool _playlistPage, _episodePage, _metadataBusy, _libraryReady;
+    private readonly EpisodePagination _episodePaging = new();
+    private GUIStyle? _autoplayStyle;
     private string _playlistInput = "", _playlistPart = "1", _presetName = "", _confirmPlaylist = "";
     private string _playlistStatus = "本机列表仅保存 BV、分P和标题，不上传账号或视频地址";
     private int _playlistCursor = -1, _playlistSelected = -1, _playlistUiPage, _presetIndex;
@@ -170,23 +172,82 @@ internal sealed partial class ScreenRuntime
     }
     private void SwitchPlaylistPage(bool playlist)
     {
-        if (_playlistPage == playlist) return;
+        if (_playlistPage == playlist && !_episodePage) return;
         CancelTimeline(); CancelWindowDrag(); GUIUtility.keyboardControl = 0;
-        _playlistPage = playlist; _confirmPlaylist = "";
+        _playlistPage = playlist; _episodePage = false; _confirmPlaylist = "";
     }
     private void DrawPlaylistNavigation(bool enabled, bool control)
     {
         int index = CurrentPlaylistIndex, count = ActivePlaylist.Count;
-        GUI.enabled = enabled && Owner && !IsLive && index >= 0 && count > 1;
-        bool autoplay = GUI.Toggle(new Rect(32, 197, 174, 25), _autoPlaylist, "自动连播", _panelButton!);
-        if (autoplay != _autoPlaylist) { _autoPlaylist = autoplay; _playlistPlayback.Reset(); }
-        GUI.enabled = enabled;
-        GUI.Label(new Rect(214, 197, 190, 25), count == 0 ? "播放列表可添加视频" : (UsingLocalPlaylist ? "本机列表 " : "源合集 ") + (index >= 0 ? $"{index + 1}/{count}" : $"未匹配 / {count}"), _panelMuted!);
+        DrawAutoplayButton(new Rect(32, 197, 194, 25), enabled && Owner && !_busy && !_unsupported && !IsLive && index >= 0 && count > 1);
+        GUI.enabled = enabled && !IsLive && count > 0;
+        if (PanelButton(new Rect(234, 197, 166, 25), count == 0 ? "暂无选集" : "选集 " + (index >= 0 ? $"{index + 1}/{count}" : $"共{count}集"))) OpenEpisodePage();
         GUI.enabled = control && !IsLive && index > 0;
         if (PanelButton(new Rect(408, 197, 96, 25), "上一集")) StepPlaylist(-1);
         GUI.enabled = control && !IsLive && index >= 0 && index + 1 < count;
         if (PanelButton(new Rect(512, 197, 96, 25), "下一集")) StepPlaylist(1);
         GUI.enabled = enabled;
+    }
+    private void DrawAutoplayButton(Rect rect, bool enabled)
+    {
+        _autoplayStyle ??= new GUIStyle(_panelButton!) { fontStyle = FontStyle.Bold };
+        // Use a solid fill rather than the skin's faint toggle tint; wording also conveys state.
+        var ink = _autoPlaylist ? new Color(.025f, .12f, .07f, 1) : Color.white;
+        _autoplayStyle.normal.background = Texture2D.whiteTexture;
+        _autoplayStyle.hover.background = Texture2D.whiteTexture;
+        _autoplayStyle.active.background = Texture2D.whiteTexture;
+        _autoplayStyle.focused.background = Texture2D.whiteTexture;
+        _autoplayStyle.normal.textColor = ink; _autoplayStyle.hover.textColor = ink;
+        _autoplayStyle.active.textColor = ink; _autoplayStyle.focused.textColor = ink;
+        var previous = GUI.backgroundColor;
+        bool previousEnabled = GUI.enabled;
+        try
+        {
+            GUI.enabled = enabled;
+            GUI.backgroundColor = _autoPlaylist ? new Color(.30f, .94f, .53f, 1) : new Color(.24f, .29f, .36f, 1);
+            if (GUI.Button(rect, _autoPlaylist ? "自动连播：已开启" : "自动连播：已关闭", _autoplayStyle))
+            { _autoPlaylist = !_autoPlaylist; _playlistPlayback.Reset(); }
+        }
+        finally { GUI.backgroundColor = previous; GUI.enabled = previousEnabled; }
+    }
+    private void OpenEpisodePage()
+    {
+        if (_episodePage) return;
+        CancelTimeline(); CancelWindowDrag(); GUIUtility.keyboardControl = 0;
+        _playlistPage = false; _episodePage = true;
+        _episodePaging.Open(CurrentPlaylistIndex, ActivePlaylist.Count, _loading);
+    }
+    private void DrawEpisodePage(bool enabled, float height)
+    {
+        var entries = ActivePlaylist;
+        int current = CurrentPlaylistIndex;
+        GUI.Label(new Rect(28, 120, 580, 28), UsingLocalPlaylist ? "本机列表选集 · 当前连播顺序" : "源合集 / 分P选集 · 当前连播顺序", _panelText!);
+        DrawAutoplayButton(new Rect(28, 154, 220, 32), enabled && Owner && !_busy && !_unsupported && !IsLive && current >= 0 && entries.Count > 1);
+        GUI.Label(new Rect(262, 154, 350, 32), "当前：" + (current >= 0 ? $"第 {current + 1} 集" : "未匹配"), _panelMuted!);
+        GUI.Label(new Rect(28, 194, 584, 24), "点击一集立即共享播放；开启连播后从该集继续，末集播放完停止。", _panelMuted!);
+        _episodePaging.Refresh(entries.Count, _loading);
+        for (int row = 0; row < EpisodePagination.Rows; row++)
+        {
+            int index = _episodePaging.Page * EpisodePagination.Rows + row;
+            if (index >= entries.Count) break;
+            var entry = entries[index];
+            GUI.enabled = enabled && Owner && !_busy && !_unsupported && !IsLive;
+            string title = string.IsNullOrWhiteSpace(entry.Title) ? entry.Bvid : entry.Title;
+            string label = (index == current ? "[正在播放] " : "") + $"{index + 1}. {title} · P{entry.Page}";
+            if (PanelButton(new Rect(28, 226 + row * 36, 584, 32), label, index == current)) PlayPlaylistItem(index);
+        }
+        GUI.enabled = enabled;
+        bool awaitingEntries = entries.Count == 0 && _loading;
+        if (entries.Count == 0) GUI.Label(new Rect(32, 252, 570, 70), IsLive ? "直播没有选集。" : awaitingEntries ? "正在加载选集，保留当前页…" : "暂无合集或分P信息，请先设置视频并等待解析完成。", _panelWrap!);
+        GUI.enabled = enabled && !awaitingEntries && _episodePaging.Page > 0;
+        if (PanelButton(new Rect(28, 530, 116, 32), "上一页")) _episodePaging.Move(-1);
+        GUI.enabled = enabled;
+        GUI.Label(new Rect(160, 530, 300, 32), $"第 {_episodePaging.Page + 1}/{_episodePaging.Pages} 页 · " + (awaitingEntries ? "加载中…" : $"共 {entries.Count} 集"), _panelMuted!);
+        GUI.enabled = enabled && !awaitingEntries && _episodePaging.Page + 1 < _episodePaging.Pages;
+        if (PanelButton(new Rect(496, 530, 116, 32), "下一页")) _episodePaging.Move(1);
+        GUI.enabled = enabled;
+        if (PanelButton(new Rect(28, 578, 176, 32), "返回播放控制")) SwitchPlaylistPage(false);
+        GUI.Label(new Rect(28, height - 84, 584, 72), !Owner ? "访客可查看列表；共享选集和连播由屏幕拥有者控制。" : UsingLocalPlaylist ? "已有本机播放列表，选集与连播优先使用本机顺序；在本机播放列表页清空后恢复源合集。" : "选集来自 B站视频的合集或分P；切集会同步给同频道玩家。", _panelWrap!);
     }
     private void DrawPlaylistPage(bool enabled, float height)
     {

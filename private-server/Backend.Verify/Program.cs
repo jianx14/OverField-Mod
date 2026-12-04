@@ -10,6 +10,18 @@ using OverField.PrivateServer;
 using var compiled = AssemblyDefinition.ReadAssembly(Assembly.GetExecutingAssembly().Location);
 var initializer = compiled.MainModule.Types.Single(t => t.FullName == "OverField.PrivateServer.PrivateServerMod")
     .Methods.Single(m => m.Name == "OnInitializeMelon");
+// Regression: startup/lifecycle must never load the retired lazy-singleton snapshot observer.
+var lifecycle = initializer.DeclaringType.Methods.Where(m => m.HasBody).ToArray();
+if (compiled.MainModule.Types.Any(t => t.FullName == "OverField.PrivateServer.SceneDiagnostics") ||
+    lifecycle.SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference r && r.DeclaringType.FullName == "OverField.PrivateServer.SceneDiagnostics"))
+    throw new Exception("Startup singleton snapshots must remain absent: they can initialize native systems before gameplay.");
+using (var product = AssemblyDefinition.ReadAssembly(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../private-server/client/OverField.PrivateServer.dll"))))
+{
+    if (product.MainModule.Types.Any(t => t.FullName == "OverField.PrivateServer.SceneDiagnostics") ||
+        product.MainModule.GetTypeReferences().Any(t => t.FullName == "OverField.PrivateServer.SceneDiagnostics"))
+        throw new Exception("Production DLL still contains the retired singleton snapshot observer.");
+}
+Console.WriteLine("PASS production DLL and lifecycle never load or call startup singleton snapshot observer");
 var scanProxy = compiled.MainModule.Types.Single(t => t.FullName == "BackendVerification.Probe")
     .Methods.Single(m => m.Name == "GetAssemblies");
 int instrumented = 0;
@@ -48,10 +60,13 @@ namespace BackendVerification
             var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "UserData", "private-server.json");
             byte[]? existing = File.Exists(path) ? File.ReadAllBytes(path) : null;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var environment = new[] { "OF_LOCAL_GAME_PORT", "OF_SF_REALM_URL" }.ToDictionary(k => k, Environment.GetEnvironmentVariable);
+            foreach (var key in environment.Keys) Environment.SetEnvironmentVariable(key, null);
             try
             {
                 AccountSetupContract().GetAwaiter().GetResult();
                 PolicyContract();
+                LauncherDetectionContract(path);
                 foreach (var backend in new[] { "OFSFLauncher", "ofsflauncher", "oFsFlAuNcHeR" })
                 {
                     var mod = Initialize(path, JsonSerializer.Serialize(new
@@ -98,7 +113,7 @@ namespace BackendVerification
                 foreach (var mode in new[] { "OFSFDirect", "ofsfDIRECT" })
                 {
                     var directMod = Initialize(path, JsonSerializer.Serialize(new { LoginBackend = mode, Enabled = true, DisableGuides = true, TunnelEnabled = true, AutoLogin = false, SandboxGacha = true, HideErrorOverlay = true }));
-                    Require(Probe.Errors.Count == 0 && Probe.LoginInstalls == 1 && Probe.TunnelConstructors == 0 && Probe.GuideInstalls == 0 && Probe.OtherInstalls == 0,
+                    Require(Probe.Errors.Count == 0 && Probe.LoginInstalls == 1 && Probe.TunnelConstructors == 0 && Probe.GuideInstalls == 0 && Probe.OtherInstalls == 0 && Probe.FashionInstalls == 1,
                         "direct mode must own authentication and suppress Lolo-only extensions");
                     directMod.OnDeinitializeMelon();
                     Pass(mode + ": direct login installed; no old tunnel/guides/gacha/overlay");
@@ -136,6 +151,7 @@ namespace BackendVerification
             }
             finally
             {
+                foreach (var pair in environment) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
                 if (existing != null) File.WriteAllBytes(path, existing);
                 else if (File.Exists(path)) File.Delete(path);
             }
@@ -176,6 +192,46 @@ namespace BackendVerification
             }
             finally { if (File.Exists(account)) File.Delete(account); }
         }
+        private static void LauncherDetectionContract(string path)
+        {
+            bool Detect(string? port, string? realm) => LoginBackendPolicy.HasLauncherStartupMarkers(
+                key => key switch { "OF_LOCAL_GAME_PORT" => port, "OF_SF_REALM_URL" => realm, _ => throw new Exception("must not read tickets or other environment") });
+            Require(Detect("11033", "https://realm.example:18443") && Detect("65535", "https://[::1]:18443/"), "valid launcher startup markers rejected");
+            Pass("launcher markers: HTTPS origin plus bounded game port; no ticket access");
+            foreach (string? port in new[] { null, "", "0", "65536", "-1", " 11033", "+11033", "1e3", "１２３", "0011033" })
+                Require(!Detect(port, "https://realm.example:18443"), "invalid launcher port detected");
+            foreach (string? realm in new[] { null, "", "http://realm.example", "https://user:secret@realm.example", "https://realm.example/path", "https://realm.example/?token=secret", "https://realm.example/#fragment", " https://realm.example", "not a URL" })
+                Require(!Detect("11033", realm), "invalid launcher origin detected");
+            Pass("missing, malformed, incomplete launcher markers rejected");
+            try
+            {
+                Environment.SetEnvironmentVariable("OF_LOCAL_GAME_PORT", "11033");
+                Environment.SetEnvironmentVariable("OF_SF_REALM_URL", "https://realm.example:18443");
+                foreach (string backend in new[] { "OFSFDirect", "Lolo" })
+                {
+                    string config = JsonSerializer.Serialize(new { LoginBackend = backend, Enabled = true, DisableGuides = true, TunnelEnabled = true, AutoLogin = true, BaseUrl = "invalid", GatewayPort = 0 });
+                    var mod = Initialize(path, config);
+                    mod.OnUpdate(); mod.OnGUI(); mod.OnDeinitializeMelon();
+                    NoWork();
+                    Require(Probe.Errors.Count == 0 && Probe.LoginTicks == 0 && Probe.LoginStops == 0 && Probe.TunnelDisposes == 0, "automatic launcher ownership must leave lifecycle untouched");
+                    Require(Probe.Messages.Any(m => m.Contains("startup markers detected")) && !Probe.Messages.Any(m => m.Contains("realm.example")), "detection log missing or exposes realm");
+                    Require(File.ReadAllText(path) == config, "automatic detection must not rewrite saved backend");
+                    Pass(backend + ": automatic launcher detection before patches, no config rewrite, safe lifecycle");
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("OF_LOCAL_GAME_PORT", null);
+                Environment.SetEnvironmentVariable("OF_SF_REALM_URL", null);
+            }
+            var direct = Initialize(path, "{\"LoginBackend\":\"OFSFDirect\",\"Enabled\":true}");
+            Require(Probe.LoginInstalls == 1 && Probe.Errors.Count == 0, "ordinary next launch must use original direct backend");
+            direct.OnUpdate();
+            Require(Probe.LoginTicks == 1, "ordinary launch must not retain launcher lifecycle state");
+            direct.OnDeinitializeMelon();
+            Pass("next process without launcher markers resumes configured direct login");
+        }
+
         private static void PolicyContract()
         {
             foreach (var value in new[] { "Lolo", "lolo", "LOLO", "lOlO" }) Require(!LoginBackendPolicy.UseExternalLauncher(value), "Lolo policy mismatch");
@@ -199,7 +255,7 @@ namespace BackendVerification
         {
             Require(Probe.Patches == 0 && Probe.GuideInstalls == 0 && Probe.OtherInstalls == 0, "unexpected patch/plugin installation");
             Require(Probe.TunnelConstructors == 0 && Probe.TunnelStarts == 0, "unexpected tunnel creation/start");
-            Require(Probe.LoginInstalls == 0, "unexpected login installation");
+            Require(Probe.LoginInstalls == 0 && Probe.FashionInstalls == 0, "unexpected login/fashion installation");
             Require(Probe.SdkScans == 0, "unexpected SDK assembly reflection");
             Require(Probe.TargetValidations == 0, "unexpected redirect target validation");
         }

@@ -14,6 +14,50 @@ namespace BilibiliScreenModule
         public bool IsStreaming => Volatile.Read(ref progressive) is ProgressiveState state && !state.Local;
         public bool IsCacheComplete => Volatile.Read(ref progressive) is ProgressiveState state && (state.Local || state.Producer.IsCompletedSuccessfully);
         public string? StreamError => Volatile.Read(ref progressive)?.Error;
+        public bool CanCompleteCache => IsStreaming || PlaybackMode == "ProgressiveProxy";
+
+        // Only sealed files are handed to Unity directly. Growing fragments still use the proxy.
+        public string GetPlaybackUrl(string resolvedUrl)
+        {
+            string? path = Volatile.Read(ref localMedia);
+            var state = Volatile.Read(ref progressive);
+            if (path == null && state?.Local == true) path = state.LocalPath;
+            // Unity's Windows backend can strip file:// without decoding %20, then
+            // report a nonempty file as empty. VideoPlayer accepts absolute file paths.
+            // Keep spaces, Unicode and literal percent signs exactly as stored on disk.
+            return path == null ? resolvedUrl : Path.GetFullPath(path);
+        }
+
+        private async Task<string> CacheProxyAsync(CancellationToken token)
+        {
+            var uri = Volatile.Read(ref upstream);
+            if (uri == null) return localUrl;
+            string root = BilibiliPaths.DataDirectory ?? throw new InvalidOperationException("本机媒体目录不可用");
+            string directory = Path.Combine(root, "cache", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            bool success = false;
+            try
+            {
+                string output = Path.Combine(directory, "movie.mp4");
+                await DownloadAsync(uri, output, DashMedia.MaxBytes, "完整 MP4", token).ConfigureAwait(false);
+                using (var probe = File.OpenRead(output))
+                {
+                    var header = new byte[12];
+                    if (probe.Read(header, 0, header.Length) != header.Length || header[4] != 'f' || header[5] != 't' || header[6] != 'y' || header[7] != 'p')
+                        throw new InvalidOperationException("Downloaded media has no MP4 file header.");
+                }
+                token.ThrowIfCancellationRequested();
+                mediaDirectories.Add(directory);
+                Volatile.Write(ref localMedia, output);
+                Volatile.Write(ref upstream, null);
+                RetireCache(directory);
+                PlaybackMode = "Mp4Local";
+                Status = "就绪：MP4 已完整缓存，改用本地文件播放";
+                success = true;
+                return localUrl;
+            }
+            finally { if (!success) DashMedia.DeleteDirectory(directory); }
+        }
 
         private sealed class ProgressiveState
         {
@@ -135,11 +179,12 @@ namespace BilibiliScreenModule
         {
             ThrowIfDisposed();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
+            linked.CancelAfter(TimeSpan.FromMinutes(20));
             await resolving.WaitAsync(linked.Token).ConfigureAwait(false);
             try
             {
                 var state = Volatile.Read(ref progressive);
-                if (state == null) return localUrl;
+                if (state == null) return await CacheProxyAsync(linked.Token).ConfigureAwait(false);
                 using var cancelProduction = linked.Token.Register(state.Cancellation.Cancel);
                 if (state.Local && state.LocalPath != null) return new Uri(new Uri(localUrl), state.Prefix + "complete.mp4").AbsoluteUri;
                 try { await state.Producer.WaitAsync(linked.Token).ConfigureAwait(false); }

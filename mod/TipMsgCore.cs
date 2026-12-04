@@ -1,4 +1,4 @@
-using Chat.Client;
+﻿using Chat.Client;
 using DeepSeekClientMod;
 using Il2Cpp;
 using Il2CppInutan;
@@ -159,7 +159,6 @@ namespace mod
         {
             if (Stute == Stute_tokensys.Qizi5ing) Game_Qizi5.i.game.Updata();
             else if (Stute == Stute_tokensys.SetQiPaning) Game_Qizi5.i.SetQiPan();
-            else if (Stute == Stute_tokensys.Scenseing) Sc_MoonAndBox.i.updata(MsgName, Message);
             else if (Stute == Stute_tokensys.emo) EmotionTool.i.updata(MsgName, Message);
             A_maintool.updata();
             Tip_actions?.Invoke(MsgName, Message);
@@ -168,10 +167,6 @@ namespace mod
         public void command(string name, string msg,UI_Chat_Define.eMessageType type)
         {
             if (string.IsNullOrEmpty(msg)) return;
-            if (name == mainplayername && msg[0] == '.')
-            {
-                Test.test(msg);
-            }
             if(name == mainplayername)
             {
                 A_maintool.updata(msg);

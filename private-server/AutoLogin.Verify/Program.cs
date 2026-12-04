@@ -4,221 +4,120 @@ using OverField.PrivateServer;
 
 internal static class Program
 {
-    static int passed, failed;
+    static int checks;
     internal static readonly int MainThread = Environment.CurrentManagedThreadId;
-    static readonly BindingFlags StaticPrivate = BindingFlags.Static | BindingFlags.NonPublic;
-    static void Check(bool ok, string label)
+    const BindingFlags Private = BindingFlags.Static | BindingFlags.NonPublic;
+    static void Check(bool ok, string label) { if (!ok) throw new Exception("FAIL " + label); checks++; Console.WriteLine("PASS " + label); }
+    static Type? Resolve(string n) => typeof(Program).Assembly.GetType(n);
+    static void Field(string n, object v) => typeof(AutoLogin).GetField(n, Private)!.SetValue(null, v);
+    static void Due() => Field("_nextRetry", 0L);
+    static void Wait() { if (!SpinWait.SpinUntil(() => ((Task?)typeof(AutoLogin).GetField("_pending", Private)!.GetValue(null))?.IsCompleted == true, 5000)) throw new TimeoutException(); }
+    static Il2CppInutan.UILoginSystem Reset(string channel = "taptap", bool initialized = true)
     {
-        Console.WriteLine((ok ? "PASS " : "FAIL ") + label);
-        if (ok) passed++; else failed++;
+        AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear(); LocalLoginClient.Reset(); MelonLoader.MelonLogger.Messages.Clear(); GameThread.Accesses.Clear();
+        Il2Cpp.SDKHandler.Current = new(); Il2Cpp.SDKHandler.Current.sdk.IsInit = initialized;
+        Il2CppInutan.PlayerSystem.Current = new();
+        AutoLogin.Install(new HarmonyLib.Harmony(), () => new LocalLoginClient("unused", "unused").LoginAsync(), Resolve, channel);
+        return new() { RegionInfo = new() };
     }
-    static int Main(string[] args)
+    static void Complete(Il2CppInutan.UILoginSystem ui)
     {
-        if (args.Contains("--sdk-contracts"))
-        {
-            using var a = AssemblyDefinition.ReadAssembly(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../libs/Assembly-CSharp.dll")));
-            foreach (var t in a.MainModule.Types.Where(t => t.Namespace == "Il2Cpp" && (t.Name.StartsWith("QuickSDK") || t.Name.StartsWith("BiliBili") || t.Name == "MainSDK" || t.BaseType?.FullName == "Il2Cpp.MainSDK")))
-            {
-                Console.WriteLine(t.FullName + " : " + t.BaseType);
-                foreach (var m in t.Methods.Where(m => new[] { "Init", "LoginSDK", "UploadRoleInfo", "OpenUserCenter", "LogoutSDK" }.Contains(m.Name))) Console.WriteLine(m.FullName);
-                foreach (var n in t.NestedTypes) { Console.WriteLine(n.FullName); foreach (var p in n.Properties) Console.WriteLine(p.FullName); }
-            }
-            return 0;
-        }
-        try { Metadata(args.Length > 0 ? args[0] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../libs/Assembly-CSharp.dll"))); }
-        catch (Exception e) { Check(false, "metadata inspection: " + e); }
-        try { GuardedHooks(); Channels(); Behavior(); }
-        catch (Exception e) { Check(false, "behavior test exception: " + e); }
-        Console.WriteLine($"RESULT {passed} passed, {failed} failed");
-        return failed == 0 ? 0 : 1;
+        ui.OnReady();
+        if (!SpinWait.SpinUntil(() => LocalLoginClient.Calls > 0, 5000)) throw new TimeoutException();
+        LocalLoginClient.Complete(new("fixture-uid", "fixture-name", "fixture-ticket")); Wait(); AutoLogin.Tick();
     }
-    static void Metadata(string path)
+    static int Main()
     {
-        using var assembly = AssemblyDefinition.ReadAssembly(path);
-        Console.WriteLine("METADATA " + Path.GetFullPath(path));
-        TypeDefinition Type(string name) => assembly.MainModule.GetType(name) ?? throw new Exception("Missing type " + name);
-        PropertyDefinition Prop(TypeDefinition type, string name, bool write = false, string? valueType = null)
-        {
-            var p = type.Properties.FirstOrDefault(p => p.Name == name);
-            Check(p?.GetMethod != null && (!write || p.SetMethod != null) && (valueType == null || p.PropertyType.FullName == valueType), $"metadata {type.FullName}.{name} readable{(write ? "/writable" : "")} type={p?.PropertyType.FullName}");
-            return p!;
-        }
-        void Method(TypeDefinition type, string name, string returns, params string[] parameters)
-        {
-            var found = type.Methods.Where(m => m.Name == name && m.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(parameters)).ToArray();
-            Check(found.Length == 1 && found[0].ReturnType.FullName == returns, $"metadata {type.FullName}.{name}({string.Join(",", parameters)}) -> {returns}");
-        }
-        var sdk = Type("Il2Cpp.MainSDK");
-        foreach (var name in new[] { "LoginSDK", "LogoutSDK", "OpenUserCenter", "UploadRoleInfo" })
-        {
-            var wrapper = sdk.Methods.Single(m => m.Name == name);
-            Check(!wrapper.IsAbstract && wrapper.HasBody && wrapper.Body.Instructions.Any(i =>
-                i.Operand is FieldReference f && f.Name.Contains("NativeMethodInfoPtr_" + name + "_") && f.Name.Contains("_Abstract_")),
-                "metadata native abstract declaration hidden by managed wrapper: " + name);
-        }
-        Prop(sdk, "IsInit", true, "System.Boolean");
-        foreach (var name in new[] { "SDKUid", "SDKToken", "SDKUserName" }) Prop(sdk, name, true, "System.String");
-        Method(sdk, "OnLogoutDone", "System.Void");
-        var handler = Type("Il2Cpp.SDKHandler");
-        var instance = Prop(handler, "Instance");
-        Check(instance?.GetMethod?.IsStatic == true, "metadata SDKHandler.Instance static getter");
-        Prop(handler, "_mainSDK", valueType: "Il2Cpp.MainSDK");
-        Method(handler, "LoginSDK", "System.Void");
-        var ui = Type("Il2CppInutan.UILoginSystem");
-        Prop(ui, "RegionInfo");
-        foreach (var name in new[] { "OnReady", "Close", "OnSDKLoginDone" }) Method(ui, name, "System.Void");
-        Method(ui, "OnStartGame", "System.Void", "System.String");
-        var quick = Type("Il2Cpp.QuickSDK_cn_win");
-        var iterator = quick.NestedTypes.SingleOrDefault(t => t.Name == "_Init_d__2");
-        Check(iterator != null, "metadata QuickSDK_cn_win nested _Init_d__2");
-        if (iterator != null)
-        {
-            Prop(iterator, "__4__this", valueType: quick.FullName);
-            Method(iterator, "MoveNext", "System.Boolean");
-        }
-        Type("Il2Cpp.GameRoleInfo");
-        Method(quick, "UploadRoleInfo", "System.Void", "Il2Cpp.GameRoleInfo");
-        foreach (var name in new[] { "OpenUserCenter", "LogoutSDK" }) Method(quick, name, "System.Void");
-        // Reflection on QuickSDK also needs to see MainSDK's setters and callback.
-        Check(quick.BaseType.FullName == sdk.FullName, "metadata QuickSDK_cn_win inherits MainSDK");
-    }
-    static void GuardedHooks()
-    {
-        var harmony = new HarmonyLib.Harmony();
-        HarmonyLib.Harmony.Hooks.Clear();
-        NativeHookGuard.Available = m => m.Name != "OpenUserCenter";
         try
         {
-            AutoLogin.Install(harmony, () => Task.FromResult(new LocalLoginResult("u", "n", "t")), "taptap");
-            Check(!HarmonyLib.Harmony.Hooks.Keys.Any(k => k.EndsWith(".OpenUserCenter")), "unavailable optional SDK entry never reaches Harmony");
-            Check(!HarmonyLib.Harmony.Hooks.Keys.Any(k => k.StartsWith("Il2Cpp.MainSDK.")), "native abstract MainSDK wrappers not selected");
-            AutoLogin.Stop();
-            HarmonyLib.Harmony.Hooks.Clear();
-            NativeHookGuard.Available = m => m.Name != "OnStartGame";
-            bool refused = false;
-            try { AutoLogin.Install(harmony, () => Task.FromResult(new LocalLoginResult("u", "n", "t")), "taptap"); }
-            catch (InvalidOperationException) { refused = true; }
-            Check(refused && HarmonyLib.Harmony.Hooks.Count == 0, "unavailable mandatory entry stops install before any Harmony patch");
-        }
-        finally { NativeHookGuard.Available = _ => true; AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear(); }
-    }
-    static void Reset()
-    {
-        AutoLogin.Stop();
-        HarmonyLib.Harmony.Hooks.Clear();
-        foreach (var name in new[] { "_pending", "_ui" }) typeof(AutoLogin).GetField(name, StaticPrivate)!.SetValue(null, null);
-        foreach (var name in new[] { "_applied", "_entered", "_entering" }) typeof(AutoLogin).GetField(name, StaticPrivate)!.SetValue(null, false);
-        LocalLoginClient.Reset();
-        MelonLoader.MelonLogger.Messages.Clear();
-        Il2Cpp.SDKHandler.Current = new();
-        GameThread.Accesses.Clear();
-        AutoLogin.Install(new HarmonyLib.Harmony(), "http://localhost", "unused-test-account.json");
-    }
-    static void WaitPending()
-    {
-        if (!SpinWait.SpinUntil(() => ((Task?)typeof(AutoLogin).GetField("_pending", StaticPrivate)!.GetValue(null))?.IsCompleted == true, 5000)) throw new TimeoutException("Login task did not settle");
-    }
-    static void WaitCalls(int count)
-    {
-        if (!SpinWait.SpinUntil(() => LocalLoginClient.Calls == count, 5000)) throw new TimeoutException("Login did not begin");
-    }
-    static Type? Resolve(string name) => typeof(Program).Assembly.GetType(name);
-    static void Channels()
-    {
-        foreach (var (sdk, channel) in new (Il2Cpp.MainSDK, string)[] {
-            (new Il2Cpp.QuickSDK_cn_win(), "taptap"), (new Il2Cpp.QuickSDK(), "bilibili"),
-            (new Il2Cpp.QuickSDK_Oversea_steam(), "steam") })
-        {
-            Reset();
-            AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear();
-            Il2Cpp.SDKHandler.Current.sdk = sdk;
-            // Exclude both TapTap SDK and iterator for every non-TapTap case.
-            Type? ChannelResolver(string n) => channel != "taptap" && n.StartsWith("Il2Cpp.QuickSDK_cn_win") ? null : Resolve(n);
-            AutoLogin.Install(new HarmonyLib.Harmony(), () => new LocalLoginClient("unused", "unused").LoginAsync(), ChannelResolver, channel);
-            if (sdk is Il2Cpp.ChannelSDK other) { other.Init(); other.LoginSDK(); other.UploadRoleInfo(new()); other.OpenUserCenter(); }
-            else { var tap = (Il2Cpp.QuickSDK_cn_win)sdk; var iterator = new Il2Cpp.QuickSDK_cn_win._Init_d__2 { __4__this = tap }; Check(!iterator.MoveNext(), "TapTap init coroutine bypass"); tap.LoginSDK(); tap.UploadRoleInfo(new()); tap.OpenUserCenter(); }
-            WaitCalls(1);
-            var ui = new Il2CppInutan.UILoginSystem { RegionInfo = new() }; ui.OnReady();
-            LocalLoginClient.Complete(new("fixture-user", "fixture-name", "fixture-ticket")); WaitPending(); AutoLogin.Tick();
-            Check(AutoLogin.DetectedChannel == channel && sdk.IsInit && ui.DoneCalls == 1 && ui.GatewayCalls == 1, $"{sdk.GetType().Name} init/login channel={channel}, callback and gateway");
-            Check(Il2Cpp.SDKHandler.Current.LastLoginSDKUID == "fixture-user", "LastLoginSDKUID applied");
-            if (sdk is Il2Cpp.ChannelSDK native)
+            using (var a = AssemblyDefinition.ReadAssembly(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../libs/Assembly-CSharp.dll"))))
             {
-                native.LogoutSDK();
-                Check(native.NativeCalls == 0 && native.InitCalls == 1, $"{sdk.GetType().Name} native init allowed, login/role/usercenter/logout suppressed without TapTap SDK");
+                var ui = a.MainModule.GetType("Il2CppInutan.UILoginSystem");
+                foreach (var n in new[] { "OnReady", "OnSDKLoginDone", "OnStartGame", "Close" }) Check(ui.Methods.Any(m => m.Name == n), "actual TapTap UI contract " + n);
+                var net = a.MainModule.GetType("Il2CppInutan.NetworkSystem");
+                foreach (var n in new[] { "Login", "LoginYield", "ConnectAndLogin" }) Check(net.Methods.Any(m => m.Name == n), "actual TapTap network contract " + n);
+                var paramType = a.MainModule.GetType("Il2Cpp.LoginParam");
+                foreach (var n in new[] { "UID", "Token", "SuccessAction", "FailAction" }) Check(paramType.Properties.Single(p => p.Name == n).SetMethod != null, "actual writable LoginParam " + n);
+                Check(net.Methods.Single(m => m.Name == "LoginYield").ReturnType.FullName == net.Methods.Single(m => m.Name == "ConnectAndLogin").ReturnType.FullName, "actual LoginYield and ConnectAndLogin coroutine return contract");
+                var player = a.MainModule.GetType("Il2CppInutan.PlayerSystem");
+                Check(player.Properties.Any(p => p.Name == "PlayerEntities" && p.GetMethod != null) && player.Methods.Any(m => m.Name == "OnInit" && m.Parameters.Count == 0), "actual PlayerSystem init and registry contract");
+                var getter = a.MainModule.GetType("Il2Cpp.SDKHandler").Properties.Single(p => p.Name == "_mainSDK").GetMethod;
+                Check(getter.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod m && m.DeclaringType.FullName.EndsWith("Il2CppObjectPool") && m.GenericArguments.Single().FullName == "Il2Cpp.MainSDK"), "actual SDK getter requests declared MainSDK wrapper rather than concrete channel type");
+                var sdk = a.MainModule.GetType("Il2Cpp.MainSDK");
+                Check(sdk.Methods.Single(m => m.Name == "LoginSDK").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name.Contains("_Abstract_")), "actual MainSDK abstract native wrapper exists");
             }
-            else { var tap = (Il2Cpp.QuickSDK_cn_win)sdk; tap.LogoutSDK(); Check(tap.NativeCalls == 0, "TapTap native hooks suppressed"); }
-            Check(sdk.LogoutCalls == 1 && sdk.SDKUid == "" && sdk.SDKToken == "" && sdk.SDKUserName == "" && Il2Cpp.SDKHandler.Current.LastLoginSDKUID == "", "logout clears all identity and calls game callback");
+            var screen = Reset();
+            Check(!HarmonyLib.Harmony.Hooks.Keys.Any(n => n.Contains("QuickSDK") || n.Contains("MainSDK.") || n.Contains("BiliBiliSDK")), "no ICF platform stub / abstract SDK / coroutine detours");
+            Complete(screen);
+            Check(screen.DoneCalls == 1 && screen.GatewayCalls == 1, "initialized TapTap callback and gateway once");
+            screen.OnReady(); AutoLogin.Tick(); Check(LocalLoginClient.Calls == 1 && screen.DoneCalls == 1 && screen.GatewayCalls == 1, "duplicate ready does not authenticate or enter again");
+            screen.OnStartGame("retry"); AutoLogin.Tick(); Check(screen.GatewayCalls == 2 && LocalLoginClient.Calls == 1, "explicit gateway retry reuses authenticated session");
+            Check(GameThread.Accesses.All(t => t == MainThread) && LocalLoginClient.Threads.All(t => t != MainThread), "game work main thread; authentication pool thread");
+            Check(AutoLogin.ProgressMessage == null, "progress cleared after requested gateway entry");
+            screen = Reset(); Il2Cpp.SDKHandler.Current.sdk = new Il2Cpp.MainSDK { IsInit = true }; Complete(screen);
+            Check(screen.DoneCalls == 1 && screen.GatewayCalls == 1 && AutoLogin.DetectedChannel == "taptap", "validated TapTap build accepts declared MainSDK wrapper and authenticates");
+            screen = Reset(); Il2Cpp.SDKHandler.Current.sdk = new Il2Cpp.MainSDK(); Complete(screen); Field("_readyAt", Environment.TickCount64 - 4000); AutoLogin.Tick();
+            Check(screen.DoneCalls == 0 && screen.GatewayCalls == 1, "uninitialized declared wrapper retains timed direct fallback");
+            foreach (var bad in new Il2Cpp.MainSDK[] { new Il2Cpp.UnknownSDK(), new Il2Cpp.QuickSDK_Oversea_steam() })
+            {
+                screen = Reset(); Il2Cpp.SDKHandler.Current.sdk = bad; screen.OnReady(); AutoLogin.Tick();
+                Check(LocalLoginClient.Calls == 0 && screen.GatewayCalls == 0, "explicit TapTap still rejects " + bad.GetType().Name);
+            }
+            screen = Reset(initialized: false); Complete(screen);
+            Check(screen.DoneCalls == 0 && screen.GatewayCalls == 0 && AutoLogin.ProgressMessage != null, "async QuickSDK init gets wall clock grace period");
+            Il2Cpp.SDKHandler.Current.sdk.IsInit = true; AutoLogin.Tick(); Check(screen.DoneCalls == 1 && screen.GatewayCalls == 1, "late native initialization resumes without reauthentication");
+            screen = Reset(initialized: false); Complete(screen); Field("_readyAt", Environment.TickCount64 - 4000); AutoLogin.Tick();
+            Check(screen.DoneCalls == 0 && screen.GatewayCalls == 1 && screen.LastLoginAccount == "fixture-uid" && screen._currELoginType == 0, "QuickSDK timeout switches to account mode");
+            screen = Reset("bilibili"); Il2Cpp.SDKHandler.Current.sdk = null!; Complete(screen);
+            Check(screen.DoneCalls == 0 && screen.GatewayCalls == 1 && Il2Cpp.SDKHandler.Current.LastLoginSDKUID == "fixture-uid", "Bili direct mode works without MainSDK object");
+            var network = new Il2CppInutan.NetworkSystem(); var param = new Il2Cpp.LoginParam();
+            typeof(AutoLogin).GetMethod("NetworkLogin", Private)!.Invoke(null, new object[] { param });
+            Check(param.UID == "fixture-uid" && param.Token == "fixture-ticket", "Network.Login binds current authenticated credentials");
+            var success = new object(); var failure = new object(); object?[] args = { network, success, failure, null };
+            var yield = typeof(AutoLogin).GetMethod("LoginYield", Private)!.MakeGenericMethod(typeof(Il2CppInutan.FakeCoroutine));
+            Check(yield.Invoke(null, args) is false && args[3] is Il2CppInutan.FakeCoroutine && network.Last!.SuccessAction == success && network.Last.FailAction == failure && network.Host == "127.0.0.1", "Bili typed LoginYield returns direct coroutine with endpoint and callbacks");
+            Check(network.Last!.AccountOSType == 7 && network.Last.DeviceUUID == "fixture-device", "optional platform OS and device metadata populated");
+            Il2Cpp.SDKUtils.Throw = UnityEngine.SystemInfo.Throw = true;
+            Check(yield.Invoke(null, args) is false && args[3] is Il2CppInutan.FakeCoroutine && network.Last!.DeviceUUID == "" && !MelonLoader.MelonLogger.Messages.Any(s => s.Contains("SECRET")), "optional platform helper errors do not stop login or leak raw messages");
+            Il2Cpp.SDKUtils.Throw = UnityEngine.SystemInfo.Throw = false;
+            screen.RegionInfo = null; args[3] = new Il2CppInutan.FakeCoroutine();
+            Check(yield.Invoke(null, args) is false && args[3] == null && !MelonLoader.MelonLogger.Messages.Any(s => s.Contains("fixture-ticket")), "direct coroutine failure contains exception and never falls through to publisher");
+            screen = Reset(); var delayedHandler = Il2Cpp.SDKHandler.Current; Il2Cpp.SDKHandler.Current = null!; screen.OnReady();
+            Check(LocalLoginClient.Calls == 0, "missing asynchronous SDK handler delays authentication");
+            Il2Cpp.SDKHandler.Current = delayedHandler; Due(); AutoLogin.Tick();
+            Check(SpinWait.SpinUntil(() => LocalLoginClient.Calls == 1, 5000), "SDK handler availability resumes automatically");
+            LocalLoginClient.Complete(new("fixture-uid", "fixture-name", "fixture-ticket")); Wait(); AutoLogin.Tick();
+            screen = Reset(); screen.ThrowDone = 1; Complete(screen); Check(screen.GatewayCalls == 0, "callback failure prevents gateway");
+            Due(); AutoLogin.Tick(); Check(screen.DoneCalls == 1 && screen.GatewayCalls == 1 && LocalLoginClient.Calls == 1, "callback failure recovers without repeating auth");
+            screen = Reset(); Il2CppInutan.PlayerSystem.Current.FailInit = 2; Complete(screen); Check(screen.GatewayCalls == 0, "player initialization delays gateway");
+            Due(); AutoLogin.Tick(); Due(); AutoLogin.Tick(); Check(screen.GatewayCalls == 1 && Il2CppInutan.PlayerSystem.Current.InitCalls == 3, "player init retries until registered before gateway");
+            screen = Reset(); screen.ThrowStart = 20; Complete(screen); for (int i = 0; i < 20; i++) { Due(); AutoLogin.Tick(); }
+            Check(screen.StartAttempts == 5 && screen.GatewayCalls == 0, "gateway retry bounded at five failures");
+            screen.ThrowStart = 0; screen.OnStartGame("retry"); AutoLogin.Tick(); Check(screen.GatewayCalls == 1, "manual Start resets exhausted recovery");
+            screen = Reset(); screen.OnReady();
+            if (!SpinWait.SpinUntil(() => LocalLoginClient.Calls == 1, 5000)) throw new TimeoutException();
+            screen.Close(); LocalLoginClient.Complete(new("stale", "stale", "stale")); AutoLogin.Tick(); Check(screen.GatewayCalls == 0 && AutoLogin.ProgressMessage == null, "closed screen drops pending authentication result");
+            screen = Reset(); Complete(screen); screen.Close(); var reopened = new Il2CppInutan.UILoginSystem { RegionInfo = new() }; reopened.OnReady();
+            Check(SpinWait.SpinUntil(() => LocalLoginClient.Calls == 2, 5000) && reopened.GatewayCalls == 0, "later login screen waits for its own authentication");
+            LocalLoginClient.Complete(new("fresh", "fresh", "fresh")); Wait(); AutoLogin.Tick();
+            screen = Reset(); screen.OnReady(); if (!SpinWait.SpinUntil(() => LocalLoginClient.Calls == 1, 5000)) throw new TimeoutException();
+            LocalLoginClient.Fail(new InvalidOperationException("SECRET request")); Wait(); AutoLogin.Tick();
+            Check(screen.GatewayCalls == 0 && !MelonLoader.MelonLogger.Messages.Any(s => s.Contains("SECRET")), "authentication error never enters gateway or logs raw error");
+            screen.OnStartGame("retry"); Check(SpinWait.SpinUntil(() => LocalLoginClient.Calls == 2, 5000), "failed authentication can retry explicitly");
+            AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear(); NativeHookGuard.Available = m => m.Name != "OnStartGame";
+            try { AutoLogin.Install(new HarmonyLib.Harmony(), () => Task.FromResult(new LocalLoginResult("x", "x", "x")), Resolve, "taptap"); throw new Exception("guard missing"); }
+            catch (InvalidOperationException) { Check(HarmonyLib.Harmony.Hooks.Count == 0, "null mandatory native entry rejected before first hook"); }
+            finally { NativeHookGuard.Available = _ => true; }
+            foreach (var channel in new[] { "steam", "unknown" })
+            {
+                try { AutoLogin.Install(new HarmonyLib.Harmony(), () => Task.FromResult(new LocalLoginResult("x", "x", "x")), Resolve, channel); throw new Exception("bad channel accepted"); }
+                catch (InvalidOperationException) { Check(HarmonyLib.Harmony.Hooks.Count == 0, channel + " rejected before hooks"); }
+            }
+            AutoLogin.Stop(); Console.WriteLine("RESULT " + checks + " passed"); return 0;
         }
-        foreach (var helper in new Il2Cpp.BiliHelper[] { new Il2Cpp.BiliBiliSDK(), new Il2Cpp.BiliBiliSDKImpl() })
-        {
-            Reset(); AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear(); Il2Cpp.SDKHandler.Current.sdk = new Il2Cpp.QuickSDK();
-            AutoLogin.Install(new HarmonyLib.Harmony(), () => new LocalLoginClient("unused", "unused").LoginAsync(), Resolve, "bilibili");
-            helper.LoginSDK("synthetic-callback"); WaitCalls(1); helper.UploadRoleInfo(new()); helper.OpenUserCenter(); helper.LogoutSDK();
-            Check(helper.NativeCalls == 0 && Il2Cpp.SDKHandler.Current.sdk.LogoutCalls == 1, helper.GetType().Name + " parameterized login/role/usercenter/logout hooks use active MainSDK");
-        }
-        Reset(); Il2Cpp.SDKHandler.Current.sdk = new Il2Cpp.UnknownSDK();
-        var unknownUi = new Il2CppInutan.UILoginSystem { RegionInfo = new() }; unknownUi.OnReady(); AutoLogin.Tick();
-        Check(LocalLoginClient.Calls == 0 && unknownUi.DoneCalls == 0 && unknownUi.GatewayCalls == 0, "unknown SDK fails closed before authentication");
-        Reset(); AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear();
-        try { AutoLogin.Install(new HarmonyLib.Harmony(), () => Task.FromResult(new LocalLoginResult("x", "x", "x")), Resolve, "unknown"); Check(false, "unknown channel rejected"); }
-        catch (InvalidOperationException) { Check(HarmonyLib.Harmony.Hooks.Count == 0, "unknown channel rejected before hooks/authentication"); }
-        AutoLogin.Install(new HarmonyLib.Harmony(), () => new LocalLoginClient("unused", "unused").LoginAsync(), Resolve, "steam");
-        unknownUi = new() { RegionInfo = new() }; unknownUi.OnReady(); AutoLogin.Tick();
-        Check(LocalLoginClient.Calls == 0 && unknownUi.DoneCalls == 0 && AutoLogin.DetectedChannel == null, "Steam channel with TapTap SDK fails closed");
-        AutoLogin.Stop(); HarmonyLib.Harmony.Hooks.Clear();
-        try
-        {
-            AutoLogin.Install(new HarmonyLib.Harmony(), () => Task.FromResult(new LocalLoginResult("x", "x", "x")), n => n == "Il2Cpp.QuickSDK" ? typeof(Il2Cpp.BadSDK) : Resolve(n));
-            Check(false, "malformed optional hook rejected");
-        }
-        catch (InvalidOperationException) { Check(HarmonyLib.Harmony.Hooks.Count == 0, "malformed discovered hook fails before any patch"); }
-        Reset(); var pendingUi = new Il2CppInutan.UILoginSystem { RegionInfo = new() }; pendingUi.OnReady(); WaitCalls(1);
-        ((Il2Cpp.QuickSDK_cn_win)Il2Cpp.SDKHandler.Current.sdk).LogoutSDK();
-        LocalLoginClient.Complete(new("stale", "stale", "stale")); AutoLogin.Tick();
-        Check(pendingUi.DoneCalls == 0 && pendingUi.GatewayCalls == 0 && Il2Cpp.SDKHandler.Current.sdk.SDKUid == "", "logout discards pending authentication result");
-        AutoLogin.Stop();
-    }
-    static void Behavior()
-    {
-        Reset();
-        Check(HarmonyLib.Harmony.Hooks.Count >= 9, "common and discovered channel Harmony targets registered");
-        Check(HarmonyLib.Harmony.Hooks.Values.Count(p => p.Postfix) == 1, "only OnReady uses postfix");
-        var ui = new Il2CppInutan.UILoginSystem();
-        ui.OnReady(); WaitCalls(1);
-        for (int i = 0; i < 20; i++) { ui.OnStartGame("clicked"); Il2Cpp.SDKHandler.Current.LoginSDK(); AutoLogin.Tick(); }
-        Check(LocalLoginClient.Calls == 1 && ui.GatewayCalls == 0, "repeated Start/Login clicks keep one pending authentication and no gateway");
-        LocalLoginClient.Complete(new("uid-test", "name-test", "gateway-test")); WaitPending();
-        Check(ui.DoneCalls == 0 && Il2Cpp.SDKHandler.Current._mainSDK.SDKUid == "", "task completion alone cannot mutate game state");
-        AutoLogin.Tick();
-        Check(ui.DoneCalls == 1 && ui.GatewayCalls == 0, "main-thread Tick applies login but waits for non-null RegionInfo");
-        var sdk = (Il2Cpp.QuickSDK_cn_win)Il2Cpp.SDKHandler.Current._mainSDK;
-        Check(sdk.SDKUid == "uid-test" && sdk.SDKToken == "gateway-test" && sdk.SDKUserName == "name-test", "login result copied into all SDK identity properties");
-        ui.RegionInfo = new(); AutoLogin.Tick(); AutoLogin.Tick();
-        Check(ui.GatewayCalls == 1 && ui.LastAddress == "uid-test", "region availability enters gateway exactly once with authenticated account");
-        ui.OnStartGame("retry"); AutoLogin.Tick();
-        Check(ui.GatewayCalls == 2 && LocalLoginClient.Calls == 1, "explicit gateway retry reuses successful authentication");
-        Check(GameThread.Accesses.All(t => t == MainThread), "all game reflection property/callback access stays on main thread");
-        Check(LocalLoginClient.Threads.All(t => t != MainThread), "authentication runs off main thread");
-        sdk.UploadRoleInfo(new()); sdk.OpenUserCenter(); sdk.LogoutSDK();
-        Check(sdk.NativeCalls == 0 && sdk.LogoutCalls == 1 && sdk.SDKUid == "" && sdk.SDKToken == "" && sdk.SDKUserName == "", "native SDK callbacks suppressed and logout clears identity");
-        var iterator = new Il2Cpp.QuickSDK_cn_win._Init_d__2 { __4__this = sdk };
-        Check(!iterator.MoveNext() && sdk.IsInit && iterator.NativeCalls == 0, "Init iterator marks IsInit and skips original SDK MoveNext");
-        Reset(); ui = new() { RegionInfo = new() }; ui.OnReady(); WaitCalls(1);
-        LocalLoginClient.Fail(new InvalidOperationException("secret request body")); WaitPending(); AutoLogin.Tick();
-        Check(ui.GatewayCalls == 0 && ui.DoneCalls == 0, "authentication failure never enters gateway or emits login success");
-        Check(MelonLoader.MelonLogger.Messages.Any(s => s.Contains("InvalidOperationException")) && !MelonLoader.MelonLogger.Messages.Any(s => s.Contains("secret request body")), "error logging includes type and excludes exception message");
-        ui.OnStartGame("retry"); WaitCalls(2); LocalLoginClient.Complete(new("retry-uid", "retry-name", "retry-token")); WaitPending(); AutoLogin.Tick();
-        Check(ui.GatewayCalls == 1 && ui.DoneCalls == 1, "Start retries failed authentication and enters after success");
-        Reset(); ui = new() { RegionInfo = new() }; ui.OnReady(); WaitCalls(1); ui.Close();
-        LocalLoginClient.Complete(new("closed", "closed", "closed")); WaitPending(); AutoLogin.Tick();
-        Check(ui.GatewayCalls == 0 && ui.DoneCalls == 0, "Close while login pending prevents late completion entering gateway");
-        Reset(); ui = new(); ui.OnReady(); WaitCalls(1); LocalLoginClient.Complete(new("closed", "closed", "closed")); WaitPending(); AutoLogin.Tick(); ui.Close(); ui.RegionInfo = new(); AutoLogin.Tick();
-        Check(ui.GatewayCalls == 0, "Close after authentication but before region prevents entry");
-        AutoLogin.Stop();
+        catch (Exception e) { Console.Error.WriteLine(e); return 1; }
     }
 }
-
 internal static class GameThread
 {
     internal static readonly List<int> Accesses = new();

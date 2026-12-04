@@ -20,6 +20,7 @@ objV*/
 TestResults/
 verification-output/
 verification-results.txt
+/tools/MemorialVerification/artifacts/
 *.dll
 *.exe
 *.pdb

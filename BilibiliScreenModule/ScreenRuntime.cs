@@ -143,7 +143,7 @@ internal sealed partial class ScreenRuntime : IDisposable
             CompleteLocalCache("渐进缓存中断，正在切换完整缓存");
         if (_opened && _screen.Error != null)
         {
-            if (_source?.IsStreaming == true) CompleteLocalCache("本机解码器不兼容渐进 MP4，正在切换完整缓存");
+            if (_source?.CanCompleteCache == true) CompleteLocalCache("本机读取媒体失败，正在完整缓存并切换本地文件播放");
             else { _opened = false; _screen.Stop(); Notice(_screen.Error); }
         }
         if (_state?.Exists == true && _opened)
@@ -171,7 +171,7 @@ internal sealed partial class ScreenRuntime : IDisposable
             }
             else if (!_screen.Prepared && !_screen.Preparing)
             {
-                if (_source?.IsStreaming == true) CompleteLocalCache("渐进视频准备超时，正在切换完整缓存");
+                if (_source?.CanCompleteCache == true) CompleteLocalCache("媒体准备超时，正在完整缓存并切换本地文件播放");
                 else { _opened = false; Notice("视频准备失败或超过 30 秒；可点“重试视频”。B站登录限制、地区限制或当前编码可能不支持。"); }
             }
         }
@@ -334,7 +334,7 @@ internal sealed partial class ScreenRuntime : IDisposable
     }
     private void OpenResolved(BilibiliSource source, string url, int quality)
     {
-        _screen.Open(url, source.IsStreaming); _opened = true; _firstSync = true; _frameReported = false;
+        _screen.Open(source.GetPlaybackUrl(url), source.IsStreaming); _opened = true; _firstSync = true; _frameReported = false;
         _streamDriftSamples = 0; _streamPosition = 0; _streamProgressAt = Time.unscaledTime;
         _qualityInfo = "请求 " + BilibiliSource.QualityLabel(quality) + " · 实际 " + BilibiliSource.QualityLabel(source.ActualQuality)
             + (source.IsStreaming ? " · 流式DASH" : source.PlaybackMode == "DashLocal" ? " · DASH" : " · MP4");
@@ -347,7 +347,7 @@ internal sealed partial class ScreenRuntime : IDisposable
     }
     private void CompleteLocalCache(string reason)
     {
-        if (_cacheFallback || _source?.IsStreaming != true || _resolve == null) return;
+        if (_cacheFallback || _source?.CanCompleteCache != true || _resolve == null) return;
         var source = _source;
         int epoch = _epoch, videoEpoch = _videoEpoch, quality = _quality;
         var token = _resolve.Token;
@@ -588,7 +588,7 @@ internal sealed partial class ScreenRuntime : IDisposable
             EnsurePanelStyles();
             GUI.color = GUI.backgroundColor = GUI.contentColor = Color.white;
             float width = _compact ? 360 : 640;
-            float height = _compact ? 124 : !_playlistPage && _advanced ? 866 : 724;
+            float height = _compact ? 124 : !_playlistPage && !_episodePage && _advanced ? 866 : 724;
             var window = _compact ? _miniWindow : _panelWindow;
             window.Layout(Screen.width, Screen.height, width, height, _panelScale);
             GUI.matrix = Matrix4x4.identity;
@@ -599,8 +599,9 @@ internal sealed partial class ScreenRuntime : IDisposable
             PanelFill(new Rect(0, 0, width, 3), PanelAccent);
             if (_compact) { DrawCompactPanel(savedEnabled); return; }
             GUI.Label(new Rect(20, 12, 400, 34), "B站共看屏幕 · 可拖动", _panelTitle!);
-            if (PanelButton(new Rect(20, 48, 140, 26), "播放控制", !_playlistPage)) SwitchPlaylistPage(false);
-            if (PanelButton(new Rect(168, 48, 140, 26), "本机播放列表", _playlistPage)) SwitchPlaylistPage(true);
+            if (PanelButton(new Rect(20, 48, 128, 26), "播放控制", !_playlistPage && !_episodePage)) SwitchPlaylistPage(false);
+            if (PanelButton(new Rect(156, 48, 140, 26), "本机播放列表", _playlistPage)) SwitchPlaylistPage(true);
+            if (PanelButton(new Rect(304, 48, 128, 26), "合集选集", _episodePage)) OpenEpisodePage();
             if (PanelButton(new Rect(448, 20, 78, 30), "浮窗")) ToggleCompact();
             if (PanelButton(new Rect(536, 20, 84, 30), "关闭")) Hide();
 
@@ -613,6 +614,7 @@ internal sealed partial class ScreenRuntime : IDisposable
             GUI.Label(new Rect(400, 80, 210, 30), !exists ? "暂无屏幕" : Owner ? "拥有者 · 可共享控制" : "访客 · 时间轴只读", _panelTag!);
 
             if (_playlistPage) { DrawPlaylistPage(savedEnabled, height); return; }
+            if (_episodePage) { DrawEpisodePage(savedEnabled, height); return; }
             PanelFill(new Rect(20, 120, 600, 112), PanelCard);
             GUI.Label(new Rect(32, 126, 460, 24), exists ? CurrentMediaTitle : "视频源 · 在面前创建世界屏幕", _panelText!);
             GUI.enabled = savedEnabled && Ready && !_unsupported && !_busy && (!exists || Owner);

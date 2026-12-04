@@ -73,6 +73,9 @@ namespace HomeEditorModule.Core
         {
             FreeSetHomeItem.i.canfly = false;
             use = true;
+            // 仅已进入 FK 模式时切换分离相机，不作为模块启动键。
+            if (message.Length == 0 && Input.GetKeyDown(KeyCode.F6))
+                FkCamera.SetEnabled(!FkCamera.Active);
             FkCamera.Tick();
             if(user)HandleRotement();
             else HandleMovement();

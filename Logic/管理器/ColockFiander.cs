@@ -1,4 +1,4 @@
-using Il2Cpp;
+﻿using Il2Cpp;
 using Il2CppInutan;
 using mod;
 using System.Collections;
@@ -103,6 +103,15 @@ namespace Logic.管理器
             }
         }
         //[UIMainRoot]/UI_Root_PlayerMenu(Clone)/Canvas/Rect/玩家界面/内容/玩家名片/菜单按钮/传送身边/按钮
+        public void TickPlayerMenuInput()
+        {
+            // 玩家菜单已经打开时，P 执行菜单内的传送操作。
+            if (!Input.GetKeyDown(KeyCode.P)) return;
+            var selected = EventSystem.current?.currentSelectedGameObject;
+            if (selected != null && selected.GetComponent<UnityEngine.UI.InputField>() != null) return;
+            tp();
+        }
+
         public void tp()
         {
             var p = GameObject.Find("[UIMainRoot]/UI_Root_PlayerMenu(Clone)/Canvas/Rect/玩家界面/内容/玩家名片/菜单按钮/传送身边/按钮");

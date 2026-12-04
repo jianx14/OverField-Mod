@@ -100,7 +100,7 @@ public static partial class CameraOrbitSystem
                 _cam.fieldOfView = 45f;
                 SetCleanFrame(true);
                 ApplyShotPose();
-                MelonLogger.Msg($"[Orbit] 环绕镜头就绪：{plan.Duration}s, r={plan.Radius}, h={plan.Height}, sweep={plan.SweepDegrees}。通过统一控制台播放、暂停或停止镜头。");
+                MelonLogger.Msg($"[Orbit] 环绕镜头就绪：{plan.Duration}s, r={plan.Radius}, h={plan.Height}, sweep={plan.SweepDegrees}。mj play 开拍，F9 播放/暂停，F10 退出。");
                 return true;
             case "clean": RequireEditor(); SetCleanFrame(args[2] == "on"); return true;
             case "seek":
@@ -147,6 +147,7 @@ public static partial class CameraOrbitSystem
 
     private static void TickShot()
     {
+        if (!IsTypingInOrbitUI() && Input.GetKeyDown(KeyCode.F9)) SetShotPlayback(!_shotPlaying);
         if (_shotPlaying)
         {
             _shotElapsed = Mathf.Min(_shotPlan.Duration, _shotElapsed + Math.Max(0f, Time.unscaledDeltaTime));

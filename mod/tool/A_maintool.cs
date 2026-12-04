@@ -1,4 +1,4 @@
-using DeepSeekClientMod;
+﻿using DeepSeekClientMod;
 using Il2Cpp;
 using Il2CppInutan;
 using Il2CppKinematicCharacterController;
@@ -38,7 +38,7 @@ namespace mod.tool
             if(useReturn)TipMsgCore.i.mainplayer.gameObject.GetComponent<Unit>().UnitEntitys.MoveEntity.StandGroundPosition = TipMsgCore.i.mainplayer.transform.position;
             DroneFlyController.Instance.OnUpdate();
             OceanCreator.Instance.OnUpdate();
-            BoatShapeController.Instance.OnUpdate();
+           
         }
         public static List<Transform> FindAllDeep(Transform parent, string name)
         {
@@ -340,61 +340,6 @@ namespace mod.tool
                         _ocean.CreateOcean(pos);
                     }
                     break;
-                case "boat":
-                    if (msg.Length == 2 && msg[1]=="init")
-                    {
-                        AutoHomeItem.i.Copyitems(Vector3.zero);
-                    }
-                    if (msg.Length == 1)
-                    {
-                        if (BoatShapeController.boat == null)
-                        {
-                            BoatShapeController.boat = new GameObject("Boat");
-                            var b = BoatShapeController.boat;
-                            b.transform.rotation = TipMsgCore.i.mainplayer.transform.rotation;
-                            var items = AutoHomeItem.i.items;
-                            int i = 0;
-                            foreach (var item in items)
-                            {
-                                var info = new Il2CppPb.FurnitureDetailsInfo()
-                                {
-                                    FurnitureItemId = (uint)item.id,
-                                    FurnitureId = i++,
-                                    Pos = new Il2CppPb.Vector3(),
-                                    Rotation = new Il2CppPb.Vector3()
-                                };
-
-                                IHomeSystem.sys.CreateAndPutDown(info, 0);
-                            }
-                            var center = AutoHomeItem.GetCenterAverage(items);
-                            b.transform.position = center;
-                            List<HomeItem_Furniture> longs = new();
-                            foreach (var item in IHomeSystem.sys.allFurnitures)
-                            {
-                                if (item.Value.playerId == 0)
-                                {
-                                    item.Value.SetPosRot(items[(int)item.Value.id].Position, (items[(int)item.Value.id].Rotation).eulerAngles.y);
-                                    item.Value.transform.SetParent(b.transform, true);
-                                    tempitems.Add(item.Value);
-                                    longs.Add(item.Value);
-                                }
-                            }
-                            foreach (var item in longs)
-                            {
-                                IHomeSystem.sys.UnRegisterFurniture(item);
-                            }
-                            
-                            BoatShapeController.Instance.Activate(b.transform);
-
-                        }
-                        else
-                        {
-                            BoatShapeController.Instance.Deactivate();
-                            NetPlayer.DestroySmoothly(BoatShapeController.boat);
-                            BoatShapeController.boat = null;
-                        }
-                    }
-                        break;
                 case "net":
                     NetChater.Instance.Command(msg.Skip(1).Where(x => !string.IsNullOrWhiteSpace(x)).ToArray());
                     break;

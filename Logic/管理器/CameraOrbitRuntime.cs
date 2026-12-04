@@ -193,7 +193,7 @@ public static partial class CameraOrbitSystem
     public static void Tick()
     {
         if (!IsActive) return;
-        if (_cam == null || _cameraDummy == null ||
+        if ((!IsTypingInOrbitUI() && Input.GetKeyDown(KeyCode.F10)) || _cam == null || _cameraDummy == null ||
             TipMsgCore.i?.mainplayer == null || SceneManager.GetActiveScene().handle != _sceneHandle)
         {
             StopSystem();

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../ClientRedirect/SceneFashionCompatibility.cs" Link="Production/SceneFashionCompatibility.cs" />
+    <Compile Include="../ClientRedirect/NativeHookGuard.cs" Link="Production/NativeHookGuard.cs" />
+    <Reference Include="Mono.Cecil"><HintPath>../../libs/Mono.Cecil.dll</HintPath></Reference>
+    <Reference Include="Il2CppInterop.Runtime"><HintPath>../../libs/Il2CppInterop.Runtime.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

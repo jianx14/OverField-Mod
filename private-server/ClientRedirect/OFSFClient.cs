@@ -294,6 +294,61 @@ public sealed class OFSFClient : IDisposable
         }
     }
 
+    // Public media still uses the verified ACCOUNT TLS preamble; direct HTTPS on the
+    // realm port only exposes its contract endpoints. Never forward player credentials.
+    internal async Task<byte[]?> GetPhotoAsync(string path, CancellationToken ct)
+    {
+        ThrowIfDisposed();
+        if (path == null || !Regex.IsMatch(path, @"\A/private/photos/(?:thumb/)?[1-9][0-9]{0,18}\z") ||
+            !long.TryParse(path[(path.LastIndexOf('/') + 1)..], out _))
+            throw new InvalidOperationException("Invalid photo path.");
+        const int limit = 2 * 1024 * 1024;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            using var handler = testHandler?.Invoke() ?? new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false, UseProxy = false, UseCookies = false,
+                MaxResponseHeadersLength = 8, MaxConnectionsPerServer = 1,
+                ConnectCallback = async (_, token) => await OpenAsync("ACCOUNT", token).ConfigureAwait(false)
+            };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                new UriBuilder("http", endpoint.IdnHost, endpoint.Port) { Path = path }.Uri);
+            request.Version = HttpVersion.Version11;
+            request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
+            request.Headers.Host = endpoint.Authority;
+            request.Headers.ConnectionClose = true;
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound) return null;
+            long? declared = response.Content.Headers.ContentLength;
+            if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentType?.MediaType != "image/webp" ||
+                declared is <= 20 or > limit || response.Content.Headers.ContentEncoding.Count != 0)
+                throw new InvalidOperationException();
+            using var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            using var result = new MemoryStream();
+            byte[] buffer = new byte[16384];
+            while (true)
+            {
+                int count = await input.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, limit - (int)result.Length + 1)), timeout.Token).ConfigureAwait(false);
+                if (count == 0) break;
+                if (result.Length + count > limit) throw new InvalidOperationException();
+                result.Write(buffer, 0, count);
+            }
+            byte[] bytes = result.ToArray();
+            if (bytes.Length <= 20 || declared != null && declared != bytes.Length ||
+                !bytes.AsSpan(0, 4).SequenceEqual(new byte[] { 82, 73, 70, 70 }) || !bytes.AsSpan(8, 4).SequenceEqual(new byte[] { 87, 69, 66, 80 }) ||
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4, 4)) != bytes.Length - 8)
+                throw new InvalidOperationException();
+            return bytes;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ObjectDisposedException or AuthenticationException or SocketException)
+        {
+            throw new InvalidOperationException("Photo unavailable.");
+        }
+    }
+
     private async Task<JsonDocument> PostAsync(string path, object payload, CancellationToken ct, bool registrationChallenge = false)
     {
         // HttpClient provides bounded HTTP/1 parsing (including chunked responses). The connection
@@ -442,7 +497,7 @@ public sealed class OFSFClient : IDisposable
             using var remote = await OpenAsync("GAME", cancelled.Token).ConfigureAwait(false);
             await remote.WriteAsync(LoginFrame(packetId, fresh), cancelled.Token).ConfigureAwait(false);
             var upstream = PumpAsync(plain, remote, cancelled.Token);
-            var downstream = PumpAsync(remote, plain, cancelled.Token);
+            var downstream = PumpAsync(remote, plain, cancelled.Token, new ScenePacketDiagnostics(diagnostic));
             await Task.WhenAny(upstream, downstream).ConfigureAwait(false);
             cancelled.Cancel();
             local.Dispose();
@@ -548,7 +603,7 @@ public sealed class OFSFClient : IDisposable
         }
     }
 
-    private static async Task PumpAsync(Stream source, Stream target, CancellationToken ct)
+    private static async Task PumpAsync(Stream source, Stream target, CancellationToken ct, ScenePacketDiagnostics? observer = null)
     {
         var buffer = new byte[65536];
         while (true)
@@ -558,6 +613,7 @@ public sealed class OFSFClient : IDisposable
             int count = await source.ReadAsync(buffer.AsMemory(), idle.Token).ConfigureAwait(false);
             if (count == 0) return;
             await target.WriteAsync(buffer.AsMemory(0, count), idle.Token).ConfigureAwait(false);
+            observer?.Feed(buffer.AsSpan(0, count));
         }
     }
 

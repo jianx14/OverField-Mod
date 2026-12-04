@@ -31,6 +31,7 @@ namespace Logic
             // 驱动单例的更新
             ImageViewerManager.Tick();
             WorldImageViewer.Tick();
+            ColockFiander.Instance.TickPlayerMenuInput();
             AotuFishing.update();
             CameraOrbitSystem.Tick();
             CameraOrbitSystem.LateTick();

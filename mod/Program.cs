@@ -46,7 +46,7 @@ public class Core : MelonMod
         _modsFolder = Path.GetDirectoryName(typeof(Core).Assembly.Location);
         MelonLogger.Msg($"[Core] Mod 目录: {_modsFolder}");
 
-        // 加载本地缓存 + 后台检查远程
+        // 加载本地缓存，启动时异步热更新一次（不依赖定时检查开关或场景物体）。
         LogicUpdater.Instance.Initialize();
 
         _client = DeepSeekClient.Instance;

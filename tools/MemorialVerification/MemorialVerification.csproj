@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net6.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../MemorialPlacementModule/MemorialConfig.cs" Link="MemorialConfig.cs" />
+    <Compile Include="../../MemorialPlacementModule/MemorialResources.cs" Link="MemorialResources.cs" />
+    <Compile Include="../../MemorialPlacementModule/MemorialRuntime.cs" Link="MemorialRuntime.cs" />
+    <Reference Include="Newtonsoft.Json"><HintPath>../../libs/Newtonsoft.Json.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>

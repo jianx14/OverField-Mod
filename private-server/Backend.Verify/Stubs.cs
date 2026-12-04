@@ -5,14 +5,14 @@ namespace BackendVerification
     public static class Probe
     {
         public static int Patches, Unpatches, GuideInstalls, TunnelConstructors, TunnelStarts, TunnelDisposes;
-        public static int LoginInstalls, LoginStops, LoginTicks, SdkScans, TargetValidations, OtherInstalls;
+        public static int LoginInstalls, LoginStops, LoginTicks, SdkScans, TargetValidations, OtherInstalls, FashionInstalls;
         public static readonly List<string> Messages = new();
         public static readonly List<string> Errors = new();
         public static Assembly[] GetAssemblies(AppDomain domain) { SdkScans++; return domain.GetAssemblies(); }
         public static void Reset()
         {
             Patches = Unpatches = GuideInstalls = TunnelConstructors = TunnelStarts = TunnelDisposes = 0;
-            LoginInstalls = LoginStops = LoginTicks = SdkScans = TargetValidations = OtherInstalls = 0;
+            LoginInstalls = LoginStops = LoginTicks = SdkScans = TargetValidations = OtherInstalls = FashionInstalls = 0;
             Messages.Clear(); Errors.Clear();
         }
     }
@@ -69,8 +69,12 @@ namespace OverField.PrivateServer
         public static Uri ValidateTarget(string target) { BackendVerification.Probe.TargetValidations++; return new Uri(target); }
         public static bool TryRewrite(string original, Uri target, out string rewritten) { rewritten = original; return false; }
     }
+    internal static class DefaultRegionSelection { internal static bool Install(HarmonyLib.Harmony harmony) => true; internal static void Stop() { } }
+    internal static class SceneFashionCompatibility { internal static void Install(HarmonyLib.Harmony harmony) => BackendVerification.Probe.FashionInstalls++; }
+    internal static class OFSFLoginProgressUI { internal static void Draw(string? message) { } }
     public static class AutoLogin
     {
+        internal static string? ProgressMessage => null;
         public static void Install(HarmonyLib.Harmony harmony, string url, string accountPath) => BackendVerification.Probe.LoginInstalls++;
         public static void Install(HarmonyLib.Harmony harmony, Func<Task<LocalLoginResult>> authenticate, string? channel = null) => BackendVerification.Probe.LoginInstalls++;
         public static void Stop() => BackendVerification.Probe.LoginStops++;
@@ -95,12 +99,13 @@ namespace OverField.PrivateServer
         public Task<OFSFRegistrationChallenge> GetAccountChallengeAsync(string username, bool registering) => Task.FromResult(new OFSFRegistrationChallenge("fixture", Array.Empty<byte>()));
         public Task RegisterAndSaveAsync(string username, string password, string id, string answer) => Task.CompletedTask;
         public Task<LocalLoginResult> LoginAndSaveAsync(string username, string password, string id, string answer) => LoginAsync();
+        public Task<byte[]?> GetPhotoAsync(string path, CancellationToken ct) => Task.FromResult<byte[]?>(null);
         public int StartGameBridge() => 11001;
         public void Dispose() { }
     }
     public sealed class OFSFDispatch : IDisposable
     {
-        public OFSFDispatch(string root, int port) { _ = Path.GetFullPath(root); }
+        public OFSFDispatch(string root, int port, Func<string,CancellationToken,Task<byte[]?>>? fetch = null) { _ = Path.GetFullPath(root); }
         public string BaseUrl => "http://127.0.0.1:18082";
         public string ChannelName => "taptap";
         public string ProgramBuild => "2026-10-21-14-05-50";

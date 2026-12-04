@@ -29,11 +29,26 @@ try
     File.WriteAllText(Path.Combine(manifests, prefix + "_2020-01-01-00-00-00.bytes"), "stale");
     string cached = Path.Combine(root, "launcher_Data", "yoo", "DefaultPackage", "CacheFiles", digest[..2], digest, "__data");
     Directory.CreateDirectory(Path.GetDirectoryName(cached)!); File.WriteAllBytes(cached, bundle);
-    using var dispatch = new OFSFDispatch(root, 22102);
+    var fixtureIdentity = ChannelFixtures.Identity(root, manifest, 2);
+    try { using var absent = new OFSFDispatch(root, 22102, fixtureIdentity); Check(false, "missing installed bundle rejected at mount"); }
+    catch (InvalidDataException) { Check(true, "missing installed bundle rejected at mount"); }
+    string missingPath = Path.Combine(root, "launcher_Data", "yoo", "DefaultPackage", "CacheFiles", missingDigest[..2], missingDigest, "__data");
+    Directory.CreateDirectory(Path.GetDirectoryName(missingPath)!); File.WriteAllBytes(missingPath, missing);
+    int photoCalls = 0; string? photoPath = null;
+    byte[] photoBytes = Encoding.ASCII.GetBytes("RIFFxxxxWEBPfixture");
+    async Task<byte[]?> Photo(string path, CancellationToken ct)
+    {
+        await Task.Yield(); photoCalls++; photoPath = path;
+        if (path.EndsWith("/2")) return null;
+        if (path.EndsWith("/3")) throw new IOException("secret upstream response");
+        if (path.EndsWith("/4")) return new byte[2 * 1024 * 1024 + 1];
+        return photoBytes;
+    }
+    using var dispatch = new OFSFDispatch(root, 22102, fixtureIdentity, Photo);
     dispatch.Start(); dispatch.Start();
     string origin = dispatch.BaseUrl;
     using var http = new HttpClient { BaseAddress = new Uri(origin), Timeout = TimeSpan.FromSeconds(10) };
-    Check(dispatch.CurrentVersion == "2026-10-21-14-05-50_" + patch && dispatch.BundleCount == 2 && dispatch.MissingBundleCount == 1, "authoritative HostPlayMode version and missing resource count");
+    Check(dispatch.CurrentVersion == "2026-10-21-14-05-50_" + patch && dispatch.BundleCount == 2 && dispatch.MissingBundleCount == 0, "authoritative HostPlayMode version and missing resource count");
     foreach (string route in new[] { "get_login_url_list", "region_info", "client_hot_update", "get_notice_url_list", "get_notice_list" })
     {
         using var response = await http.PostAsync("/dispatch/" + route, new StringContent("opaque token ignored"));
@@ -60,9 +75,19 @@ try
         using var request = new HttpRequestMessage(HttpMethod.Get, resource + digest + ".bundle"); request.Headers.TryAddWithoutValidation("Range", range);
         using var response = await http.SendAsync(request); Check((int)response.StatusCode == 416, "reject range " + range);
     }
-    foreach (string leaf in new[] { missingDigest + ".bundle", "unknown.bundle", prefix + "_2020-01-01-00-00-00.bytes", "sub/file", "__data" })
+    foreach (string leaf in new[] { "unknown.bundle", prefix + "_2020-01-01-00-00-00.bytes", "sub/file", "__data" })
         Check((await http.GetAsync(resource + leaf)).StatusCode == HttpStatusCode.NotFound, "allowlist rejects " + leaf);
-    Check((await http.GetAsync("/private-game/photos/anything")).StatusCode == HttpStatusCode.NotFound, "photo sharing unavailable");
+    Check((await http.GetByteArrayAsync("/private-game/photos/1")).SequenceEqual(photoBytes) && photoPath == "/private/photos/1", "photo CDN relays exact WebP bytes through bound fetcher");
+    using (var request = new HttpRequestMessage(HttpMethod.Head, "/private-game/photos/thumb/1"))
+    using (var response = await http.SendAsync(request)) Check(response.Content.Headers.ContentType!.MediaType == "image/webp" && response.Content.Headers.ContentLength == photoBytes.Length && (await response.Content.ReadAsByteArrayAsync()).Length == 0 && photoPath == "/private/photos/thumb/1", "thumbnail HEAD exact path type length without body");
+    Check((await http.GetAsync("/private-game/photos/2")).StatusCode == HttpStatusCode.NotFound, "missing photo returns404");
+    using (var failed = await http.GetAsync("/private-game/photos/3")) Check((int)failed.StatusCode == 503 && !(await failed.Content.ReadAsStringAsync()).Contains("secret"), "photo errors bounded and sanitized");
+    Check((int)(await http.GetAsync("/private-game/photos/4")).StatusCode == 503, "oversize photo rejected");
+    int beforeInvalid = photoCalls;
+    foreach (string leaf in new[] { "anything", "0", "-1", "01", "9223372036854775808", "1?url=https://example.com", "thumb/", "thumb/1/extra" })
+        Check((await http.GetAsync("/private-game/photos/" + leaf)).StatusCode == HttpStatusCode.NotFound, "reject photo path " + leaf);
+    Check(photoCalls == beforeInvalid, "invalid photo requests never reach upstream");
+    using (var response = await http.PostAsync("/private-game/photos/1", new StringContent("x"))) Check((int)response.StatusCode == 405 && photoCalls == beforeInvalid, "photo writes rejected before fetch");
     using (var request = new HttpRequestMessage(HttpMethod.Post, "/dispatch/region_info"))
     { request.Headers.TryAddWithoutValidation("Authorization", "secret"); using var response = await http.SendAsync(request); Check((int)response.StatusCode == 403, "credential headers rejected"); }
     async Task<int> Raw(string request)
@@ -87,7 +112,10 @@ try
     linkCommand.Arguments = $"/c mklink /J \"{digestDirectory}\" \"{linkedTarget}\"";
     using (var process = System.Diagnostics.Process.Start(linkCommand)!) { await process.WaitForExitAsync(); Check(process.ExitCode == 0, "create verification junction"); }
     Check((await http.GetAsync(resource + digest + ".bundle")).StatusCode == HttpStatusCode.NotFound, "in-root junction rejected on live request");
-    using (var linked = new OFSFDispatch(root, 22102)) Check(linked.MissingBundleCount == 2, "junction excluded during mount");
+    try { using var linked = new OFSFDispatch(root, 22102, fixtureIdentity); Check(false, "junction excluded during mount"); }
+    catch (InvalidDataException) { Check(true, "junction excluded during mount"); }
+    // Remove the verified junction itself before recursive fixture cleanup.
+    Directory.Delete(digestDirectory);
     var stalled = new List<TcpClient>();
     try
     {

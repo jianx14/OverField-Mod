@@ -1,0 +1,43 @@
+using System.Reflection;
+using Mono.Cecil;
+using OverField.PrivateServer;
+using Il2Cpp;
+int checks = 0;
+void Check(bool ok, string label) { if(!ok) throw new Exception("FAIL "+label); checks++; Console.WriteLine("PASS "+label); }
+using(var a=AssemblyDefinition.ReadAssembly(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../libs/Assembly-CSharp.dll")))) {
+ var panel=a.MainModule.GetType("Il2Cpp.UISelectServer");
+ var refresh=panel.Methods.Single(m=>m.Name=="RefreshServerList");
+ Check(refresh.Parameters.Select(p=>p.ParameterType.FullName).SequenceEqual(new[]{"Il2Cpp.LoginUrls","Il2CppSystem.Action"}),"actual RefreshServerList exact signature");
+ var owner=panel.NestedTypes.Single(t=>t.Name=="__c__DisplayClass2_0");
+ var selection=panel.NestedTypes.Single(t=>t.Name=="__c__DisplayClass2_1");
+ Check(owner.Methods.Any(m=>m.IsConstructor&&m.Parameters.Count==0)&&selection.Methods.Any(m=>m.IsConstructor&&m.Parameters.Count==0),"actual selection closure default constructors");
+ Check(owner.Properties.Single(p=>p.Name=="callBack").SetMethod!=null,"actual completion callback writable");
+ Check(selection.Properties.Single(p=>p.Name=="loginUrl").PropertyType.FullName=="Il2Cpp.LoginUrl","actual first-entry closure type");
+ Check(selection.Properties.Single(p=>p.Name=="field_Public___c__DisplayClass2_0_0").SetMethod!=null,"actual parent closure writable");
+ Check(selection.Methods.Any(m=>m.Name=="_RefreshServerList_b__1"&&m.ReturnType.FullName=="System.Void"&&m.Parameters.Count==1&&m.Parameters[0].ParameterType.FullName=="System.Boolean"),"actual native confirmed-selection callback bool");
+ Check(a.MainModule.GetType("Il2Cpp.LoginUrls").Properties.Single(p=>p.Name=="LoginUrlList").PropertyType.FullName.Contains("List`1<Il2Cpp.LoginUrl>"),"actual LoginUrlList typed list");
+}
+Type? Resolve(string n)=>typeof(LoginUrls).Assembly.GetType(n);
+var h=new HarmonyLib.Harmony();
+Check(DefaultRegionSelection.Install(h, Resolve),"install optional first-region hook");
+Check(NativeHookGuard.Calls==2,"validate refresh and native confirmation entry before patch");
+bool Choose(object? list, object? cb)=>(bool)HarmonyLib.Harmony.Prefix!.Invoke(null,new[]{list,cb})!;
+var first=new LoginUrl{loginUrl="http://127.0.0.1:first"}; var second=new LoginUrl{loginUrl="http://127.0.0.1:second"};
+var urls=new LoginUrls{LoginUrlList=new(){first,second}}; int callbacks=0;
+Check(!Choose(urls,(Action)(()=>callbacks++)),"nonempty list suppresses stock selection UI");
+Check(ReferenceEquals(UISelectServer.Selected,first),"native confirmation receives first item in list order");
+Check(UISelectServer.Confirmed==1&&callbacks==1,"native confirmation and completion exactly once");
+Check(Choose(new LoginUrls(),(Action)(()=>callbacks++)),"empty Bili list preserves native behavior");
+Check(Choose(null,(Action)(()=>callbacks++)),"null response preserved");
+Check(Choose(new LoginUrls{LoginUrlList=null},(Action)(()=>callbacks++)),"null list preserved");
+Check(Choose(new LoginUrls{LoginUrlList=new(){null,second}},(Action)(()=>callbacks++)),"null first entry never guesses second");
+Check(Choose(urls,null),"missing completion preserves native UI");
+Check(callbacks==1,"invalid inputs never complete callback");
+UISelectServer.ThrowAfterCallback=true;
+Check(!Choose(urls,(Action)(()=>callbacks++))&&callbacks==2&&UISelectServer.Confirmed==2,"callback exception never falls back or completes twice");
+Check(!MelonLoader.MelonLogger.Logs.Any(s=>s.Contains("SECRET")),"exception logging never emits raw details");
+DefaultRegionSelection.Stop(); Check(Choose(urls,(Action)(()=>callbacks++)),"stop restores native selection");
+Check(!DefaultRegionSelection.Install(h,_=>null),"unsupported metadata keeps optional hook disabled");
+NativeHookGuard.Available=false; HarmonyLib.Harmony.Prefix=null;
+Check(!DefaultRegionSelection.Install(h,Resolve)&&HarmonyLib.Harmony.Prefix==null,"unavailable native entry rejected before patch");
+Console.WriteLine($"RESULT {checks} passed; managed tests and real wrapper metadata only; no game or remote account access.");

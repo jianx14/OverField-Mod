@@ -23,7 +23,6 @@ namespace mod.st
         {
             //注册事件
             NetChater.Instance.OnChannelEvent += req;
-            NetChater.Instance.OnMessageReceived += BoatShapeController.Req;
 
             root = new GameObject("NetPlayerRoot");
             Behaviour.DontDestroyOnLoad(root);

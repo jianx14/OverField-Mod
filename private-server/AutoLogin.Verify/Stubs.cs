@@ -2,9 +2,11 @@ using System.Reflection;
 
 namespace HarmonyLib
 {
-    public sealed class HarmonyMethod(Type type, string name)
+    public sealed class HarmonyMethod
     {
-        internal MethodInfo Method => type.GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!;
+        internal MethodInfo Method { get; }
+        public HarmonyMethod(Type type, string name) { Method = type.GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!; }
+        public HarmonyMethod(MethodInfo method) { Method = method; }
     }
     public sealed class Harmony
     {
@@ -77,7 +79,7 @@ namespace OverField.PrivateServer
             Interlocked.Increment(ref calls);
             return task;
         }
-        internal static void Complete(LocalLoginResult result) => completion.SetResult(result);
+        internal static void Complete(LocalLoginResult result) { var old = completion; completion = NewCompletion(); old.SetResult(result); }
         internal static void Fail(Exception error)
         {
             var old = completion;
@@ -138,7 +140,28 @@ namespace Il2Cpp
     public sealed class UnknownSDK : ChannelSDK { }
     public sealed class BadSDK : MainSDK { public new int LoginSDK() => 1; }
     public sealed class GameRoleInfo { }
-    public sealed class RegionInfo { }
+    public sealed class RegionInfo
+    {
+        public string gate_tcp_ip { get; set; } = "127.0.0.1";
+        public ushort gate_tcp_port { get; set; } = 23456;
+        public string client_log_tcp_ip { get; set; } = "127.0.0.1";
+        public ushort client_log_tcp_port { get; set; } = 9;
+    }
+    public static class SDKUtils
+    {
+        public static bool Throw;
+        public static int GetOs() { GameThread.Record(); if (Throw) throw new InvalidOperationException("SECRET platform"); return 7; }
+    }
+    public sealed class LoginParam
+    {
+        public string UID { get; set; } = "";
+        public string Token { get; set; } = "";
+        public string CpsID { get; set; } = "";
+        public int AccountOSType { get; set; }
+        public string DeviceUUID { get; set; } = "";
+        public object? SuccessAction { get; set; }
+        public object? FailAction { get; set; }
+    }
     public sealed class QuickSDK_cn_win : MainSDK
     {
         public int NativeCalls;
@@ -160,8 +183,35 @@ namespace Il2Cpp
         }
     }
 }
+namespace UnityEngine
+{
+    public static class SystemInfo
+    {
+        public static bool Throw;
+        public static string deviceUniqueIdentifier { get { GameThread.Record(); if (Throw) throw new InvalidOperationException("SECRET device"); return "fixture-device"; } }
+    }
+}
 namespace Il2CppInutan
 {
+    public sealed class FakeCoroutine { }
+    public sealed class NetworkSystem
+    {
+        public string Host = "";
+        public Il2Cpp.LoginParam? Last;
+        public void Login(Il2Cpp.LoginParam param) { }
+        public FakeCoroutine LoginYield(object success, object failure) => new();
+        public FakeCoroutine ConnectAndLogin(Il2Cpp.LoginParam param) { Last = param; return new(); }
+        public void SetConnectInfo(string host, ushort port) { Host = host; }
+        public void SetLogConnectInfo(string host, ushort port) { }
+    }
+    public sealed class PlayerSystem
+    {
+        public static PlayerSystem Current = new();
+        public static PlayerSystem Instance { get { GameThread.Record(); return Current; } }
+        public object? PlayerEntities { get; set; }
+        public int FailInit, InitCalls;
+        public void OnInit() { GameThread.Record(); InitCalls++; if (FailInit-- <= 0) PlayerEntities = new(); }
+    }
     public sealed class UILoginSystem
     {
         Il2Cpp.RegionInfo? region;
@@ -170,11 +220,14 @@ namespace Il2CppInutan
         public string? LastAddress;
         public void OnReady() { GameThread.Record(); ReadyCalls++; HarmonyLib.Harmony.Postfix(typeof(UILoginSystem), nameof(OnReady), this); }
         public void Close() { GameThread.Record(); if (HarmonyLib.Harmony.Prefix(typeof(UILoginSystem), nameof(Close), this)) CloseCalls++; }
-        public void OnSDKLoginDone() { GameThread.Record(); DoneCalls++; }
+        public int ThrowDone, ThrowStart, StartAttempts;
+        public string LastLoginAccount { get; set; } = "";
+        public int _currELoginType { get; set; } = 1;
+        public void OnSDKLoginDone() { GameThread.Record(); if (ThrowDone-- > 0) throw new InvalidOperationException("SECRET callback"); DoneCalls++; }
         public void OnStartGame(string address)
         {
             GameThread.Record();
-            if (HarmonyLib.Harmony.Prefix(typeof(UILoginSystem), nameof(OnStartGame), this)) { GatewayCalls++; LastAddress = address; }
+            if (HarmonyLib.Harmony.Prefix(typeof(UILoginSystem), nameof(OnStartGame), this)) { StartAttempts++; if (ThrowStart-- > 0) throw new InvalidOperationException("SECRET gateway"); GatewayCalls++; LastAddress = address; }
         }
     }
 }

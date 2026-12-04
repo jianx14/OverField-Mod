@@ -26,6 +26,7 @@ public sealed class PerformancePanel : IDisposable
         metrics.Add(delta);
         if (visible && Input.GetKeyDown(KeyCode.Escape)) Hide();
         if (!visible) return;
+        if (Input.GetKeyDown(KeyCode.F10)) { details = !details; nextRefresh = 0; }
         if (root == null) { Build(); nextRefresh = 0; }
         if (now < nextRefresh) return;
         nextRefresh = now + .5;
@@ -101,7 +102,7 @@ public sealed class PerformancePanel : IDisposable
     {
         var snapshot = metrics.Snapshot();
         text.Clear();
-        text.Append("Optimizer ").Append(enabled ? "ON" : "OFF").Append(" | Esc hide");
+        text.Append("Optimizer ").Append(enabled ? "ON" : "OFF").Append(" | Esc hide | F10 details");
         text.Append("\nFPS "); Number(snapshot.Fps);
         text.Append(" | avg "); Number(snapshot.AverageFrameMilliseconds);
         text.Append(" ms | P95 "); Number(snapshot.P95FrameMilliseconds); text.Append(" ms");

@@ -166,4 +166,29 @@ scaleLimits.Layout(1920, 1080, 400, 300, .1f);
 Check(Near(scaleLimits.Scale, 1), "requested scale below range clamps to 100 percent");
 scaleLimits.Layout(1920, 1080, 400, 300, 10);
 Check(Near(scaleLimits.Scale, 1.75f), "requested scale above range clamps to 175 percent");
+// Reproduce selecting an episode beyond the first page: Resolve replaces the
+// source with an empty one before publishing the same collection's metadata.
+var episodes = new EpisodePagination();
+episodes.Open(0, 25, false);
+Check(episodes.Page == 0 && episodes.Pages == 4, "collection initially has four pages");
+foreach (int page in new[] { 1, 2, 3 })
+{
+    episodes.Move(1);
+    Check(episodes.Page == page, "browse to a later collection page");
+    for (int frame = 0; frame < 10; frame++) episodes.Refresh(0, true);
+    Check(episodes.Page == page && episodes.Pages == 4, "empty metadata during episode switch preserves page and page count");
+    episodes.Refresh(25, true);
+    episodes.Refresh(25, false);
+    Check(episodes.Page == page && episodes.Pages == 4, "restored metadata keeps the browsed page after switching episode");
+}
+episodes.Refresh(9, false);
+Check(episodes.Page == 1 && episodes.Pages == 2, "genuinely shorter collection clamps to last valid page");
+episodes.Refresh(0, false);
+Check(episodes.Page == 0 && episodes.Pages == 1, "resolved empty collection resets pagination");
+episodes.Open(18, 25, false);
+Check(episodes.Page == 2, "opening selector locates currently playing episode");
+episodes.Move(-1); episodes.Refresh(25, false);
+Check(episodes.Page == 1, "metadata updates do not force page to current playing episode");
+episodes.Move(-100); Check(episodes.Page == 0, "previous page stops at beginning");
+episodes.Move(100); Check(episodes.Page == 3, "next page stops at end");
 Console.WriteLine($"Bilibili UI verification passed: {checks} assertions.");

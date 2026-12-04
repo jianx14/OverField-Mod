@@ -31,6 +31,8 @@ static class DashChecks
         string local = await source.ResolveAsync("BV1xx411c7mD", 1, default);
         Check(remuxCalls == 1 && source.PlaybackMode == "DashLocal" && source.ActualQuality == 16, "default 480p cap selects available 360p rather than oversized 720p");
         Check(source.Status.Contains("完整预缓存") && !local.Contains("signature"), "safe cached status and URL");
+        string playbackPath = source.GetPlaybackUrl(local);
+        Check(Path.IsPathFullyQualified(playbackPath) && File.Exists(playbackPath) && await File.ReadAllTextAsync(playbackPath) == "0123456789", "sealed DASH opens directly as a native local path");
         Check(!File.Exists(Path.Combine(folder, "video.m4s")) && !File.Exists(Path.Combine(folder, "audio.m4s")), "raw tracks cleaned after remux");
         if (!metadataOnly)
         {
@@ -60,6 +62,64 @@ static class DashChecks
             await fallback.ResolveAsync("BV1xx411c7mD", 1, default);
             Check(fallback.PlaybackMode == "ProgressiveProxy", mode + " falls back to progressive");
             Check(!failing.Untrusted && !failing.MediaCookie, "redirect/header safety on fallback");
+        }
+        var proxyHandler = new DashHandler { VideoBytes = new byte[] { 0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0 } };
+        using (var proxy = new BilibiliSource(proxyHandler, false, (v, a, o, ct) => throw new InvalidOperationException("force proxy")))
+        {
+            string url = await proxy.ResolveAsync("BV1xx411c7mD", 1, default);
+            Check(proxy.CanCompleteCache && proxy.GetPlaybackUrl(url) == url, "proxy initially uses HTTP and offers fallback");
+            string cachedUrl = await proxy.CompleteCacheAsync(default);
+            string direct = proxy.GetPlaybackUrl(cachedUrl);
+            Check(Path.IsPathFullyQualified(direct) && File.Exists(direct) && new FileInfo(direct).Length == 16, "proxy fallback yields complete native local MP4 path");
+            Check(proxy.PlaybackMode == "Mp4Local" && !proxy.CanCompleteCache, "local fallback cannot loop after a second decoder error");
+            Check(await proxy.CompleteCacheAsync(default) == cachedUrl, "completed fallback is idempotent");
+            string cacheDirectory = Path.GetDirectoryName(direct)!;
+            proxy.Dispose();
+            await WaitDeleted(cacheDirectory);
+            Check(!Directory.Exists(cacheDirectory), "proxy fallback cache removed on dispose");
+        }
+        foreach (string mode in new[] { "oversize", "truncated", "bad-header", "cancel" })
+        {
+            var bad = new DashHandler();
+            using var proxy = new BilibiliSource(bad, false, (v, a, o, ct) => throw new InvalidOperationException("force proxy"));
+            await proxy.ResolveAsync("BV1xx411c7mD", 1, default);
+            bad.Mode = mode;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            bool rejected = false;
+            try { await proxy.CompleteCacheAsync(deadline.Token); }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is OperationCanceledException) { rejected = true; }
+            Check(rejected && proxy.PlaybackMode == "ProgressiveProxy", mode + " proxy cache is rejected without publishing a partial file");
+        }
+        string? originalRoot = BilibiliPaths.Root;
+        string specialRoot = Path.Combine(AppContext.BaseDirectory, "Bili path 中文 %20 # " + Guid.NewGuid().ToString("N"), "PC Games");
+        Directory.CreateDirectory(specialRoot);
+        try
+        {
+            BilibiliPaths.Configure(() => specialRoot);
+            foreach (bool proxyMode in new[] { false, true })
+            {
+                var specialHandler = new DashHandler { VideoBytes = new byte[] { 0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0 } };
+                using var special = new BilibiliSource(specialHandler, false, async (v, a, o, ct) =>
+                {
+                    if (proxyMode) throw new InvalidOperationException("force proxy");
+                    await File.WriteAllTextAsync(o, "cached DASH", ct);
+                });
+                string url = await special.ResolveAsync("BV1xx411c7mD", 1, default);
+                if (proxyMode)
+                {
+                    Check(special.GetPlaybackUrl(url) == url, "uncached HTTP address stays unchanged");
+                    url = await special.CompleteCacheAsync(default);
+                }
+                string native = special.GetPlaybackUrl(url);
+                Check(native.StartsWith(specialRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal), "original spaces, Unicode, percent and hash preserved");
+                Check(!native.StartsWith("file:", StringComparison.OrdinalIgnoreCase) && File.Exists(native), "Unity receives an existing native filename, not escaped file URI");
+                Check((await File.ReadAllBytesAsync(native)).Length > 0, "native playback path reads nonempty data without URI decoding");
+            }
+        }
+        finally
+        {
+            BilibiliPaths.Configure(() => originalRoot);
+            Directory.Delete(Path.GetDirectoryName(specialRoot)!, true);
         }
         var cancelHandler = new DashHandler { Mode = "cancel" };
         using var cancelledSource = new BilibiliSource(cancelHandler, false, Remux);
