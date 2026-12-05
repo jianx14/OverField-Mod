@@ -26,7 +26,8 @@ internal sealed class ChessPresentation : IDisposable
         try { _font = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", 64); _ownsFont = _font != null; } catch { }
         return _font ??= Resources.GetBuiltinResource<Font>("Arial.ttf");
     }
-    private Text? _status;
+    private Text? _status, _turnTitle, _turnDetail, _redPlayer, _blackPlayer;
+    private Image? _turnBackground, _turnAccent;
     private readonly Text[] _cells = new Text[90];
     private readonly Image[] _images = new Image[90];
     private readonly List<Button> _buttons = new();
@@ -143,7 +144,21 @@ internal sealed class ChessPresentation : IDisposable
             int cell = i; var button = Button(board, "", -240+i%9*60, 270-i/9*60, 48, 48, () => Run(() => _game.Click(cell)));
             _images[i] = button.GetComponent<Image>(); _cells[i] = button.GetComponentInChildren<Text>(); _cells[i].fontSize = 29;
         }
-        _status = Label(panel, "", 350, 185, 290, 280, 19, Color.white);
+        // Dedicated high-contrast turn card, above room details and action buttons.
+        _turnBackground = Box(panel, "TurnCard", 350, 270, 300, 116, new Color(.18f,.22f,.28f)).GetComponent<Image>();
+        _turnAccent = Box(_turnBackground.transform, "TurnAccent", -147, 0, 6, 116, Color.white).GetComponent<Image>();
+        _turnTitle = Label(_turnBackground.transform, "", 0, 19, 280, 46, 32, Color.white);
+        _turnTitle.fontStyle = FontStyle.Bold;
+        _turnDetail = Label(_turnBackground.transform, "", 0, -29, 276, 38, 16, Color.white);
+        _redPlayer = Label(panel, "", 350, 185, 290, 36, 18, new Color(1f,.55f,.48f));
+        _blackPlayer = Label(panel, "", 350, 145, 290, 36, 18, new Color(.88f,.91f,.96f));
+        foreach (var playerLabel in new[] { _redPlayer, _blackPlayer })
+        {
+            playerLabel.fontStyle = FontStyle.Bold;
+            playerLabel.resizeTextForBestFit = true;
+            playerLabel.resizeTextMinSize = 12; playerLabel.resizeTextMaxSize = 18;
+        }
+        _status = Label(panel, "", 350, 64, 290, 108, 16, new Color(.83f,.86f,.9f));
         Button(panel, "放置棋盘 / 创建房间", 350, -30, 260, 40, () => Run(_game.Place));
         Button(panel, "切换频道棋桌", 350, -100, 260, 40, () => Run(() => { var keys = _game.Tables.Keys.ToArray(); if (keys.Length > 0) _game.Select(keys[(Array.IndexOf(keys, _game.Selected)+1)%keys.Length]); }));
         Button(panel, "加入黑方", 280, -150, 125, 40, () => Run(_game.Join));
@@ -157,8 +172,19 @@ internal sealed class ChessPresentation : IDisposable
     {
         if (_ui == null || !_visible) return;
         var table = _game.Current; var chess = table?.Game;
-        _status!.text = "中国象棋 · " + (table == null ? "尚未选择棋桌" : table.Local ? "本地双人" : table.Name + "的棋桌") +
-            "\n\n" + (chess?.Status ?? "放置棋盘即创建房间，点击棋盘加入") + "\n" + (table == null || table.Local ? "" : "红方：房主\n黑方：" + (table.Black.Length == 0 ? "等待加入" : "已入座")) + "\n\n" + _game.Notice;
+        var prompt = _game.TurnPrompt;
+        _turnTitle!.text = prompt.Title;
+        _turnDetail!.text = prompt.Detail;
+        bool check = chess != null && !chess.Finished && chess.InCheck(chess.Turn);
+        var accent = check ? new Color(1f,.42f,.27f) : prompt.Attention ? new Color(1f,.85f,.30f) :
+            chess?.Finished == true ? new Color(.55f,.9f,.7f) : Color.white;
+        _turnTitle.color = accent;
+        _turnAccent!.color = accent;
+        _turnBackground!.color = check ? new Color(.38f,.10f,.07f) : prompt.Attention ? new Color(.27f,.23f,.09f) :
+            chess?.Turn == Side.Red ? new Color(.32f,.10f,.10f) : new Color(.16f,.20f,.27f);
+        _redPlayer!.text = "红方：" + (table == null ? "—" : string.IsNullOrEmpty(table.Name) ? "棋友" : table.Name);
+        _blackPlayer!.text = "黑方：" + (table == null ? "—" : table.Black.Length == 0 ? "等待加入" : string.IsNullOrEmpty(table.BlackName) ? "棋友（名字未同步）" : table.BlackName);
+        _status!.text = table == null ? "放置棋盘即创建房间，点击棋盘加入\n" + _game.Notice : _game.Notice;
         int[] targets = chess != null && _game.SelectedIndex >= 0 ? chess.LegalTargets(_game.SelectedIndex) : Array.Empty<int>();
         for (int i = 0; i < 90; i++)
         {

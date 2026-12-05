@@ -3,7 +3,7 @@ using System.Text.Json;
 using HarmonyLib;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(OverField.PrivateServer.PrivateServerMod), "OverField Local Server Redirect", "0.9.6", "Local")]
+[assembly: MelonInfo(typeof(OverField.PrivateServer.PrivateServerMod), "OverField Local Server Redirect", "0.9.13", "Local")]
 [assembly: MelonPlatformDomain(MelonPlatformDomainAttribute.CompatibleDomains.IL2CPP)]
 
 namespace OverField.PrivateServer;
@@ -26,7 +26,9 @@ public sealed class PrivateServerMod : MelonMod
     {
         public bool Enabled { get; set; }
         public string LoginBackend { get; set; } = "Lolo";
-        public string OFSFEndpoint { get; set; } = "https://home-www.u3980474.nyat.app:18443";
+        public string OFSFEndpoint { get; set; } = OFSFNodeSelector.DefaultLinks[0];
+        public bool OFSFAutoSelect { get; set; } = true;
+        public string[] OFSFEndpoints { get; set; } = OFSFNodeSelector.DefaultLinks.ToArray();
         public string BaseUrl { get; set; } = "http://127.0.0.1:18080";
         public string GatewayHost { get; set; } = "127.0.0.1";
         public ushort GatewayPort { get; set; } = 11000;
@@ -73,17 +75,24 @@ public sealed class PrivateServerMod : MelonMod
             if (direct)
             {
                 if (!settings.Enabled) { MelonLogger.Msg("[PrivateServer] OFSFDirect disabled."); return; }
-                settings.TunnelEnabled = settings.DisableGuides = settings.SandboxGacha = settings.HideErrorOverlay = false;
+                settings.TunnelEnabled = settings.DisableGuides = settings.SandboxGacha = settings.HideErrorOverlay = settings.SkipHotUpdate = false;
                 settings.AutoLogin = true;
                 // Match the installed HostPlayMode cache; do not depend on the Lolo service.
                 _ofsf = new OFSFClient(settings.OFSFEndpoint,
                     Path.Combine(Path.GetDirectoryName(path)!, "ofsf-account.json"),
-                    detail => MelonLogger.Warning("[PrivateServer] " + detail));
-                _ofsfEndpoint = settings.OFSFEndpoint;
+                    detail => MelonLogger.Warning("[PrivateServer] " + detail),
+                    settings.OFSFAutoSelect ? settings.OFSFEndpoints : null);
+                _ofsfEndpoint = settings.OFSFAutoSelect ? "OFSF 自动选择最低延迟节点" : new Uri(settings.OFSFEndpoint).GetLeftPart(UriPartial.Authority);
                 _accountSetup = new OFSFAccountSetup(Path.Combine(Path.GetDirectoryName(path)!, "ofsf-account.json"), () => _ofsf!.LoginAsync());
                 var port = _ofsf.StartGameBridge();
                 _dispatch = new OFSFDispatch(gameRoot, port, _ofsf.GetPhotoAsync);
                 _dispatch.Start();
+                if (_dispatch.RestoredCharacterResources)
+                {
+                    OFSFResourceConfirm.Install(HarmonyInstance);
+                    MelonLogger.Msg("[PrivateServer] Restored character resources active: 7 restored roles, 2 body fixes; resource version " + _dispatch.CurrentVersion + ".");
+                }
+                else MelonLogger.Warning("[PrivateServer] Hidden character resource overlay is unavailable for this resource edition.");
                 settings.BaseUrl = _dispatch.BaseUrl;
                 settings.GatewayHost = "127.0.0.1";
                 settings.GatewayPort = checked((ushort)port);
@@ -161,6 +170,8 @@ public sealed class PrivateServerMod : MelonMod
             {
                 AutoLogin.Install(HarmonyInstance, () => _accountSetup!.LoginAsync(), _dispatch!.ChannelName);
                 DefaultRegionSelection.Install(HarmonyInstance);
+                try { OFSFCameraGuard.Install(HarmonyInstance, gameRoot); }
+                catch (Exception ex) { MelonLogger.Warning("[PrivateServer] Camera diagnostics unavailable: " + ex.GetType().Name); }
                 try { SceneFashionCompatibility.Install(HarmonyInstance); }
                 catch (Exception ex) { MelonLogger.Warning("[PrivateServer] Other-player fashion compatibility unavailable: " + ex.GetType().Name); }
                 // Do not probe lazy game singletons during startup. Instance getters may create them.
@@ -195,6 +206,7 @@ public sealed class PrivateServerMod : MelonMod
         }
         catch (Exception e)
         {
+            OFSFCameraGuard.Stop();
             AutoLogin.Stop();
             DefaultRegionSelection.Stop();
             HarmonyInstance.UnpatchSelf();
@@ -247,6 +259,7 @@ public sealed class PrivateServerMod : MelonMod
             _registrationUi.Dispose(); _registrationUi = null;
         }
         AutoLogin.Tick();
+        if (_ofsf != null) OFSFCameraGuard.Tick();
     }
 
     public override void OnGUI()
@@ -259,6 +272,7 @@ public sealed class PrivateServerMod : MelonMod
     public override void OnDeinitializeMelon()
     {
         if (_externalLauncher) return;
+        OFSFCameraGuard.Stop();
         AutoLogin.Stop();
         DefaultRegionSelection.Stop();
         _tunnel?.Dispose();

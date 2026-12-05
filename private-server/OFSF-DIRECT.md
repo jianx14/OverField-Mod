@@ -1,5 +1,71 @@
 # OF_SF 插件直连（不使用 OF_SF 登陆器）
 
+## 0.9.13：相机增加游戏 UserData 照片目录
+
+`Latest (6).log` 匹配 0.9.12 交付哈希：挂钩安装成功，00:39:01–08 连续出现 capture-cancelled UnauthorizedAccessException，没有进入原生拍照迭代。说明 Pictures 和该版唯一 AppData 备用候选都未通过预检；不能仅凭该异常判断具体失败操作。对应 Unity `Player (1).log` 未出现原先 ES3/DelaySave 保存异常。
+
+新增第二候选 gameRoot/UserData/OFSF/Photos，AppData 改为第三候选；同次日志明确已有游戏 UserData 内视频缓存输出，是选择这个新位置的实机依据，但仍须实测新目录。成功的原 Pictures 位置不变。沿用精确协程和照片路径双重限制。候选索引跨 MoveNext 保持，Origin 正常跟随；新一次 Ready 重置。添加安全目录标签、directory/temporary-create-write-delete/existing-photo-write 阶段、类型和 HRESULT，连续预检日志每两秒最多一组，不输出完整路径和异常消息。取消拍照仍发生在隐藏 UI 之前。
+
+本机独立 .NET6 审计发现 CreateDirectory 对已存在且可识别目录会直接返回；不把无条件调用它或受控文件夹当作已经证实的根因。DeleteOnClose 比仅写入要求更多权限，但 ES3 临时提交本身也涉及删除/移动；不盲目放宽预检或修改 ACL。本版未变更用户已反馈成功的登录逻辑。
+
+## 0.9.12：截图保存拒绝写入兼容与选服错误诊断
+
+朋友提交同一次 `Latest (5).log` 和 Unity `Player.log`，匹配 0.9.11 交付哈希。Unity 794–798 行明确显示 Pictures/Over Field 内 PNG 临时文件 UnauthorizedAccessException，经 ES3Stream.CreateStream → ES3.SaveRaw → DelaySave.MoveNext 中断截图保存；正常 UI 恢复尚未执行。这是本次拍照卡住的直接证据，不再仅是静态假设。具体是 ACL 或受控文件夹等何种拒绝机制尚未确认，不修改系统防护或提权。
+
+修复限定相机截图：准备阶段实测原目录写入；正常时保留原位置，拒绝写入时改为当前用户 LocalAppData/OFSF/Photos，继续真实 PNG 保存及原生收尾。两处都不可写时在隐藏 UI 前拒绝本次拍照。仅本地相机协程及严格匹配照片路径可触发备用保存，不重定向全局 ES3 存档，不伪造保存成功，不强关仍在运行的相机。预检后的权限竞态仍可能失败，需实机验证 UI 恢复、可退出和 PNG 实际可打开。
+
+0.9.11 的相机诊断在该机器因 InvalidOperationException 未安装；生成字段 getter 是字段访问包装，不能作为具有独立 NativeMethodInfo 的普通方法验证。新版仍验证真正 detour 目标的原生入口，分步安装失败原因只记安全标记。
+
+另一朋友 `Latest (4).log` 连续四节点失败并明确 stage=node-selection，尚未读账号或发送登录 POST；追加 NodeProbe 的 regionProbe/tlsProbe 阶段和最多 8 层类型/HRESULT/socket 枚举，不记录原始异常文本，不改变探测预算或请求次数。NodeSelector 16 组验证通过。北京 23:45 本机四节点两轮严格 TLS+公开region 全过，仅证明本机当前链路；与朋友上份已选服后 IO 错误不能混作同一次故障。
+
+## 0.9.11：认证与拍照诊断（当时尚未确认根因）
+
+第二位朋友 `Latest (3).log` 的 0.9.10 已验证三个节点并选中 103.45.137.51，认证约 2.1 秒后 IOException，未到 GAME。该日志不足以区分账户文件 IO、登录 HTTP 和票据 HTTP；JSON/大小限制/身份字段校验是 InvalidOperationException，不能将此 IOException 指认为 4096 限制或密码错误。本版记录 Account stage、异常链类型、HRESULT 和 socket 枚举，不输出消息、账户路径或凭据，不增加 POST 重放/会话切服。Recovery 原 15 项加新增 20 项通过；既有 OFSF 日志隐私断言同步适配。
+
+第一位朋友拍照时 UI 消失：只读原生审计确认 OnReadyCapture 先隐藏 CanvasGroup、DelaySave 在恢复 UI 前完成本地 PNG 保存。协程按帧推进，并无已证实的无上限截图等待；r30 没有拍照专用 Harmony 补丁，上传是原生 Proto，HTTP 只读取分享图片。现有 MelonLoader 日志没有原生拍照异常，不能认定 SDK/OSS 或缺少上传接口是根因。本版仅补相机入口/协程阶段/停留诊断；完整关闭清理链未确认，不强关相机、不篡改时间/画质或伪造保存成功。需要同一次复现的 Latest.log 与 Unity Player.log 继续定位。
+
+2026-12-05 北京 22:42 再测四节点两轮，严格 pin/主机名/日期、TLS1.3 与公开 region 全部通过。该结果仅证明本机当时公开链路正常，不证明朋友先前的账户接口正常；无登录、凭据或 GAME 操作。历史探测保留独立结果。
+
+## 0.9.10：连接恢复与游戏长连接
+
+朋友日志在 19:55:22 显示四节点全部 connection/protocol 失败，随后点击开始即刻 IOException；原版永久缓存失败选服 Task，失败发生在账号读取之前。现在显式登录可重新启动完整证书和公开 region 校验；进行中的探测共用一次，成功后本进程固定该节点，不因 POST 或游戏断开自动切服、不重放账号请求或已使用票据。
+
+原 GAME 转发对上下行各设 150 秒无数据超时，任一方向静默就关闭双向，即使反向仍有数据。移除此期限以对齐 r30 relay；TLS 建连、HTTP 与原生登录帧仍有各自限时。已建立转发以 EOF、实际 IO 故障或会话取消结束，并记录 Bridge 阶段、方向和异常类型，不记录 token、账号或原始异常消息。现有日志无法回溯证明每次实机断线都是这个期限导致。
+
+2026-12-05 20:15 北京时间只读探测两轮：四节点的 TCP、TLS1.3、邀请 SHA256 指纹和公开 region 请求均成功，单次约 329–600 ms。校验继续保留主机名、有效期和固定 DER SHA256；无需导入系统 CA，不绕过证书。当前节点没有发布可独立验证的镜像组身份，仍使用用户明确配置的节点组；本机成功不代表朋友先前网络状态。
+
+## 0.9.9：补齐 r30 资源下载自动确认
+
+0.9.8 实机在 9 个文件 / 19 MB 下载确认框后记录 `Application is quitting`，没有 native crash 证据。原生代码证明取消会执行 `AppUtils.ExitGame(true)`，确定应设置下载响应；尚未证明用户点击确定时为何走到退出。r30 固定源码 `ChannelLoginMod.cs:253-309` 本身补丁化 `UIHotUpdateBoxSystem.ShowMessageBox`，直接调用 `_OnHotUpdateFoundUpdateFiles_b__18_0(true)`；0.9.8 遗漏了这一步。
+
+0.9.9 对齐该流程，仅在 OFSFDirect 且隐藏角色覆盖匹配时安装。下载数量大于零、原生响应为 None 时自动同意一次，继续原生下载/校验/缓存/完成，不写预填缓存、不屏蔽退出；失败和重试弹窗保留。安装时仅解析合约，单例只在弹框回调阶段读取。签名、计数、响应枚举与 NativeHookGuard 校验失败则保留原生弹窗并记录错误。
+
+新增 ResourceConfirm.Verify 的 24 项检查覆盖状态门、一次确认、异常回退、启动时不读单例、真实包装程序集签名及 None=0 / Download=1 合约。生产构建零警告零错误；入口 23、同屏 18、资源 HTTP 147 项检查通过。未启动游戏或使用真实账号，IL2CPP detour 与实际下载仍需实机确认。
+
+## 0.9.8：r30 隐藏角色资源兼容
+
+定位到固定服务端提交 `3dc48e5997c44bbef63ba3518821185dd3bbca75` 的 `hidden_characters` / `hidden_character_assets`：7 个未完成角色需要 Character/UI 配置、8 个头像 bundle，以及受支持的私有资源版本。`PlayerMainData` 对原始资源版本会过滤这些角色，因此仅修改角色显示开关不足以修复。
+
+本版本内嵌经过 SHA256 校验的资源覆盖，恢复 7 个角色（102003、102004、103001、202003、302001、402001、403003）并补齐 202004、403004 的基础模型。技能与缺失模型沿用上游同武器角色替代规则，属于上游的未完成角色恢复方案。只修改 Character/UI 表和新增头像；不包含其他活动日历更改。
+
+当前覆盖限定 TapTap CN 1.1.12、原始补丁 `2026-11-25-19-54-41`（构建 `2026-10-21-14-05-50`），发布资源版本 `5018-08-04-01-01-06`。B 站和其他原始补丁继续原有直连行为，日志明确提示本资源版本未启用隐藏角色覆盖。未知私有版本仍拒绝加载。
+
+所有覆盖由本地 loopback 镜像提供，保持原有 HEAD/Range 校验，不需要额外安装 Python。DLL 自带基线配置和原始清单，可处理游戏缓存更新到自家私有版本后的再次启动。直连模式强制保留游戏正常资源更新流程，避免旧 `SkipHotUpdate` 配置跳过覆盖加载；不重写配置或账号。升级时退出游戏并替换同名 DLL；首次启动由游戏加载新增资源。
+
+生成脚本、固定来源与独立校验详见 [隐藏角色资源说明](ClientRedirect/HiddenCharacters/README.md)。验证覆盖配置/头像/清单、资源 HTTP 和再次启动模拟；未使用真实账号登录，也未验证游戏内渲染、切换角色与战斗。
+
+## 0.9.7：对齐 r30 IP 邀请链接与四节点自动选服
+
+对照 v1.1.12-r30 / c6aadb39bc79481c1967f826a7a1961348e3f78e。`#ofsf=` 是叶证书 DER 的 SHA-256；有指纹时精确匹配证书，同时检查主机名及有效期，无指纹继续严格系统 PKI。ACCOUNT/GAME 前言及原生游戏帧未变；Python game_stream 只是本地并发读写适配，不需要新增线上封装。
+
+OFSFDirect 默认 `OFSFAutoSelect=true`，候选 `OFSFEndpoints` 为用户提供的湖北、江苏镇江、浙江宁波、山东枣庄四个 IP 邀请链接。后台并行校验 TLS、只读公开区服信息，并对每节点取三次连接延迟的中位数，选择最低者；每节点预算三秒，固定输入顺序打破平局。登录、票据、GAME 及照片始终使用本进程选定的同一节点；失败不会在账号请求或游戏中途重试其他节点。全部不可用时明确失败。日志显示成功节点延迟与最终选择，不输出密码、票据或指纹。
+
+公开 region 若发布 realm_id/镜像组，会核对信息是否一致。目前真实四节点未发布这些可选字段；本插件按照用户明确指定的同指纹四镜像配置选服，不将同证书或固定协议 realm 声称为共享身份数据库的证明。凭据绑定允许在明确配置的镜像组内使用；仅此预置指纹组兼容迁移原先 home-www.u3980474.nyat.app:18443 的账号绑定，不接受任意旧域名，已有账号文件不改写。新建账号保存含指纹的节点链接。
+
+升级 0.9.6 直连用户只需退出游戏、替换 Mods 内同名 DLL，保留账号和现有配置；缺失的新选项自动采用上述默认值。若需手选，设 `OFSFAutoSelect=false`，并把 `OFSFEndpoint` 设为完整 HTTPS IP:端口#ofsf=指纹链接。默认首区、CN SDK、照片兼容、自动识别启动器和 0.9.6 同屏修复保留。
+
+验证包括生产构建、离线指纹/选服/账号/照片/UI/后端/服装回归及四个公开节点的无认证探测；没有用真实账号登录或启动游戏。新版进入地图与同屏仍需用户实机确认。
+
 ## 0.9.6 其他玩家服装嵌套消息兼容
 
 0.9.5实机已加载并进入Home_Day_001_Modify，SceneWire仍收到8名玩家。Unity Player.log补充了MelonLoader日志未显示的异常：CharacterModel.UpdateOtherFashion → PlayerModel.InitModel → PlayerSystem.AddPlayerEntity → OnSceneDataUpdate → EnterCurrentSceneOver，空引用中断入场人物处理。另有CarryItem.OnEnable家具重复ID异常，本次尚未修复。

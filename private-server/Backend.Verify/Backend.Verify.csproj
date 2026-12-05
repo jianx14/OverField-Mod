@@ -9,6 +9,8 @@
     <Compile Include="../ClientRedirect/PrivateServerMod.cs" Link="Production/PrivateServerMod.cs" />
     <Compile Include="../ClientRedirect/OFSFAccountSetup.cs" Link="Production/OFSFAccountSetup.cs" />
     <Compile Include="../ClientRedirect/LoginBackendPolicy.cs" Link="Production/LoginBackendPolicy.cs" />
+    <Compile Include="../ClientRedirect/OFSFEndpoint.cs" Link="Production/OFSFEndpoint.cs" />
+    <Compile Include="../ClientRedirect/OFSFNodeSelector.cs" Link="Production/OFSFNodeSelector.cs" />
     <Reference Include="Mono.Cecil"><HintPath>../../libs/Mono.Cecil.dll</HintPath></Reference>
   </ItemGroup>
 </Project>

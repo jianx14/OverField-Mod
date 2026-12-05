@@ -90,6 +90,41 @@ static class DashChecks
             catch (Exception ex) when (ex is InvalidOperationException || ex is OperationCanceledException) { rejected = true; }
             Check(rejected && proxy.PlaybackMode == "ProgressiveProxy", mode + " proxy cache is rejected without publishing a partial file");
         }
+        foreach (string failureMode in new[] { "primary403", "primary-bad-header", "primary-truncated", "primary-timeout", "shared-budget", "all403" })
+        {
+            var retryHandler = new DashHandler { Backup = true, VideoBytes = new byte[] { 0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0 } };
+            using var retrySource = new BilibiliSource(retryHandler, false, (v, a, o, ct) => throw new InvalidOperationException("force proxy"));
+            await retrySource.ResolveAsync("BV1xx411c7mD", 1, default);
+            retryHandler.Mode = failureMode;
+            if (failureMode == "all403" || failureMode == "shared-budget")
+            {
+                try { await retrySource.CompleteCacheAsync(default); throw new Exception("all failed CDN attempts accepted"); }
+                catch (InvalidOperationException ex)
+                {
+                    string reason = BilibiliSource.FailureSummary(ex);
+                    Check(reason.Contains(failureMode == "all403" ? "403" : "额度") && reason.Contains("2个CDN") && !reason.Contains("signature"), "all CDN failures retain safe status and shared budget");
+                }
+                Check(retrySource.PlaybackMode == "ProgressiveProxy", "failed candidates never publish a local file");
+            }
+            else
+            {
+                string cached = await retrySource.CompleteCacheAsync(default);
+                Check(File.ReadAllBytes(retrySource.GetPlaybackUrl(cached)).Length == 16, failureMode + " uses backup after cleaning failed attempt");
+            }
+            Check(retryHandler.BackupRequests == 1 && !retryHandler.MediaCookie && !retryHandler.Untrusted, "only trusted backup requested without credentials");
+        }
+        var cancelBackupHandler = new DashHandler { Backup = true };
+        using (var cancelledBackup = new BilibiliSource(cancelBackupHandler, false, (v, a, o, ct) => throw new InvalidOperationException("force proxy")))
+        {
+            await cancelledBackup.ResolveAsync("BV1xx411c7mD", 1, default);
+            cancelBackupHandler.Mode = "cancel";
+            using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            bool stopped = false;
+            try { await cancelledBackup.CompleteCacheAsync(stop.Token); }
+            catch (OperationCanceledException) { stopped = true; }
+            Check(stopped && cancelBackupHandler.BackupRequests == 0 && cancelledBackup.PlaybackMode == "ProgressiveProxy", "external cancellation never requests backup or publishes file");
+        }
+        Check(!BilibiliSource.FailureSummary(new HttpRequestException("https://secret.test/?token=secret")).Contains("secret"), "network exception messages cannot leak signed URLs");
         string? originalRoot = BilibiliPaths.Root;
         string specialRoot = Path.Combine(AppContext.BaseDirectory, "Bili path 中文 %20 # " + Guid.NewGuid().ToString("N"), "PC Games");
         Directory.CreateDirectory(specialRoot);
@@ -217,7 +252,8 @@ static class DashChecks
     {
         internal byte[]? VideoBytes, AudioBytes;
         internal string Mode = "ok";
-        internal bool ApiCookie, MediaCookie, Untrusted;
+        internal bool ApiCookie, MediaCookie, Untrusted, Backup;
+        internal int BackupRequests;
         internal TaskCompletionSource<bool> MediaStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal string Dash => "{\"video\":[" + Video(80, 7, "avc1.640028", "video80") + "," + Video(64, 12, "hev1", "hevc") + "," + Video(64, 13, "av01", "av1") + "," + Video(64, 7, "avc1.640028", "video64") + "," + Video(16, 7, "avc1.640028", "video16") + "],\"audio\":[{\"codecs\":\"flac\",\"bandwidth\":999999,\"baseUrl\":\"https://a.bilivideo.com/flac\"},{\"codecs\":\"mp4a.40.2\",\"bandwidth\":128000,\"base_url\":\"https://evil.test/signature\",\"backup_url\":[\"https://a.bilivideo.com/aac?sign=signature\"]}]}";
         static string Video(int qn, int codec, string name, string path) => $"{{\"id\":{qn},\"codecid\":{codec},\"codecs\":\"{name}\",\"baseUrl\":\"https://a.bilivideo.com/{path}?sign=signature\"}}";
@@ -228,11 +264,29 @@ static class DashChecks
                 ApiCookie |= request.Headers.Contains("Cookie");
                 if (request.RequestUri.AbsolutePath.EndsWith("view")) return Json("{\"pages\":[{\"cid\":42}]}");
                 if (request.RequestUri.Query.Contains("fnval=16")) return Json("{\"dash\":" + Dash + "}");
-                return Json("{\"format\":\"mp4\",\"video_codecid\":7,\"quality\":32,\"durl\":[{\"url\":\"https://a.bilivideo.com/progressive?sign=signature\"}]}");
+                return Json("{\"format\":\"mp4\",\"video_codecid\":7,\"quality\":32,\"durl\":[{\"url\":\"https://a.bilivideo.com/progressive?sign=signature\"" + (Backup ? ",\"backup_url\":[\"https://evil.test/signature\",\"https://b.bilivideo.com/backup?sign=signature\"]" : "") + "}]}");
             }
             MediaCookie |= request.Headers.Contains("Cookie") || request.Headers.Contains("Authorization");
             Untrusted |= !BilibiliSource.IsAllowedCdn(request.RequestUri);
             MediaStarted.TrySetResult(true);
+            bool backup = request.RequestUri.AbsolutePath == "/backup";
+            bool primary = request.RequestUri.AbsolutePath == "/progressive";
+            if (backup) BackupRequests++;
+            if (Mode == "all403" || (primary && Mode == "primary403")) return new HttpResponseMessage(HttpStatusCode.Forbidden);
+            if (primary && Mode == "primary-timeout") throw new OperationCanceledException();
+            if (primary && (Mode == "primary-bad-header" || Mode == "shared-budget")) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("not an mp4, secret signature") };
+            if (backup && Mode == "shared-budget")
+            {
+                var overBudget = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[] { 1 }) };
+                overBudget.Content.Headers.ContentLength = DashMedia.MaxBytes - 1;
+                return overBudget;
+            }
+            if (primary && Mode == "primary-truncated")
+            {
+                var truncated = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[] { 1, 2, 3 }) };
+                truncated.Content.Headers.ContentLength = 20;
+                return truncated;
+            }
             if (Mode == "cancel") await Task.Delay(Timeout.Infinite, token);
             if (Mode == "redirect") { var redirect = new HttpResponseMessage(HttpStatusCode.Redirect); redirect.Headers.Location = new Uri("https://evil.test/signature"); return redirect; }
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent((request.RequestUri.AbsolutePath == "/aac" ? AudioBytes : VideoBytes) ?? Encoding.ASCII.GetBytes("0123456789")) };

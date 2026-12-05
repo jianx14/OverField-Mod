@@ -1,0 +1,10 @@
+{
+  "passed": true,
+  "zipEntries": 16,
+  "manifestBundles": 8944,
+  "verifiedNewBundles": 9,
+  "portraitBundles": 8,
+  "version": "5018-08-04-01-01-06",
+  "configSerializedBytes": 12429832,
+  "zipSha256": "004d5a067832a3812ed9b0335a50d08158018885ef76f924f9c7374126af5cd7"
+}

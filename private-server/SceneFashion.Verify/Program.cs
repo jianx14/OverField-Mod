@@ -41,7 +41,7 @@ Check(consumer.IsPublic && !consumer.IsStatic && consumer.ReturnType.FullName ==
 using var product = AssemblyDefinition.ReadAssembly(Path.Combine(root, "private-server/client/OverField.PrivateServer.dll"));
 var production = product.MainModule.Types.Single(t => t.Name == "SceneFashionCompatibility");
 Check(production.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions).All(i => i.Operand is not MethodReference r || r.Name != "get_Instance"), "actual production compatibility never invokes system singleton getters");
-Check(product.CustomAttributes.Single(a => a.AttributeType.Name == "MelonInfoAttribute").ConstructorArguments[2].Value?.ToString() == "0.9.6", "actual production version 0.9.6");
+Check(product.CustomAttributes.Single(a => a.AttributeType.Name == "MelonInfoAttribute").ConstructorArguments[2].Value?.ToString() == "0.9.13", "actual production version 0.9.13");
 Console.WriteLine($"PASS {checks} fashion compatibility checks; runtime detour/IFix behavior still requires game retest");
 
 public sealed class Character { public int CharId { get; set; } public Preset? OutfitPreset { get; set; } }

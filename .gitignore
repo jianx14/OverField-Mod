@@ -64,7 +64,12 @@ ofsf-account.json
 *.pem
 *.key
 
+# Mobile project stays local (Android client and USB companion bridge)
+/private-server/MobileClient/
+/private-server/MobileBridge/
+
 # Local private-server checkout, game tables, toolchain and runtime state
+/runtime-tools/
 /private-server/Lolo/
 /private-server/runtime-tools/
 /private-server/client/

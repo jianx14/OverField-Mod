@@ -20,14 +20,12 @@ public sealed class Entry : ILogic
     private static long spellReceived, spellDropped, spellErrors;
     private static bool active;
     private static long received, dropped, invalid, errors;
-    private double nextConfig, nextLog;
-    private static long livePassed;
-    private readonly TrafficWindow traffic = new();
+    private double nextConfig;
     private DateTime configStamp;
     private static readonly string ConfigPath = Path.Combine(Directory.GetCurrentDirectory(), "UserData", "ChatGuard.json");
     private static double Now => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
     public string Name => "ChatGuardModule";
-    public string Version => "1.2.1";
+    public string Version => "1.2.2";
     public static string Diagnostics() => $"active={active}, received={Interlocked.Read(ref received)}, dropped={Interlocked.Read(ref dropped)}, invalid={Interlocked.Read(ref invalid)}, errors={Interlocked.Read(ref errors)}, tracked={policy.TrackedSenders}, spellReceived={Interlocked.Read(ref spellReceived)}, spellDropped={Interlocked.Read(ref spellDropped)}, spellErrors={Interlocked.Read(ref spellErrors)}, spellTracked={spellPolicy.Tracked}";
 
     public void OnLoad()
@@ -39,10 +37,9 @@ public sealed class Entry : ILogic
             policy.Reset(options);
             spellPolicy.Reset(options.Spell);
             spellReceived = spellDropped = spellErrors = 0;
-            nextConfig = nextLog = 0;
+            nextConfig = 0;
             configStamp = default;
-            received = dropped = invalid = errors = livePassed = 0;
-            traffic.Reset(Now);
+            received = dropped = invalid = errors = 0;
             Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
             if (!File.Exists(ConfigPath)) File.WriteAllText(ConfigPath, JsonSerializer.Serialize(options, new JsonSerializerOptions { WriteIndented = true }));
             ReadConfig();
@@ -95,13 +92,6 @@ public sealed class Entry : ILogic
     {
         double now = Now;
         if (now >= nextConfig) { nextConfig = now + 2; ReadConfig(); }
-        if (now >= nextLog)
-        {
-            nextLog = now + 10;
-            string rates = traffic.Sample(now, Interlocked.Read(ref received), Interlocked.Read(ref livePassed), Interlocked.Read(ref spellReceived), Interlocked.Read(ref spellDropped));
-            if (options.LogStats && Interlocked.Read(ref dropped) + Interlocked.Read(ref invalid) + Interlocked.Read(ref errors) + Interlocked.Read(ref spellDropped) + Interlocked.Read(ref spellErrors) > 0)
-                MelonLogger.Msg("[ChatGuard] " + rates + " totals: " + Diagnostics());
-        }
     }
     public void OnUnload()
     {
@@ -143,8 +133,7 @@ public sealed class Entry : ILogic
             if (msg == null) return true;
             Interlocked.Increment(ref received);
             bool allow = policy.AllowLazy(msg.PlayerId, msg, static data => (data.Text, data.Name, data.Expression), Now);
-            if (allow) Interlocked.Increment(ref livePassed);
-            else Interlocked.Increment(ref dropped);
+            if (!allow) Interlocked.Increment(ref dropped);
             return allow;
         }
         catch { Interlocked.Increment(ref errors); return false; }

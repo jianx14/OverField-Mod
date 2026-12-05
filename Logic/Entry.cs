@@ -15,6 +15,7 @@ namespace Logic_v2   // ★ 命名空间带版本号，避免类型冲突
         private readonly IReadOnlyDictionary<string, Action> _actions =
             new ReadOnlyDictionary<string, Action>(new Dictionary<string, Action>(StringComparer.Ordinal)
             {
+                ["coordinates-toggle"] = () => CoordinateDisplaySystem.SetVisible(!CoordinateDisplaySystem.IsVisible),
                 ["coordinates-on"] = () => CoordinateDisplaySystem.SetVisible(true),
                 ["coordinates-off"] = () => CoordinateDisplaySystem.SetVisible(false),
                 ["orbit-start"] = CameraOrbitSystem.StartSystem,

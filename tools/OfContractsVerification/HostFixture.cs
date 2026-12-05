@@ -23,6 +23,23 @@ internal sealed class PuzzlePanel(Action open) : ModLoader.ILogic, IServiceProvi
     public void OnUpdate() {}
     public void OnUnload() {}
 }
+internal sealed class CoordinatePanel : ModLoader.ILogic, IServiceProvider
+{
+    public bool Visible { get; private set; }
+    public int Calls { get; private set; }
+    public string Name => "Coordinates";
+    public string Version => "1.0.0";
+    private void Set(bool visible) { Visible = visible; Calls++; }
+    public object? GetService(Type type) => type == typeof(IReadOnlyDictionary<string, Action>)
+        ? new Dictionary<string, Action> {
+            ["coordinates-toggle"] = () => Set(!Visible),
+            ["coordinates-on"] = () => Set(true),
+            ["coordinates-off"] = () => Set(false)
+        } : null;
+    public void OnLoad() {}
+    public void OnUpdate() {}
+    public void OnUnload() {}
+}
 namespace mod
 {
     public sealed class TipMsgCore

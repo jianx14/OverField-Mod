@@ -112,7 +112,7 @@ namespace BackendVerification
 
                 foreach (var mode in new[] { "OFSFDirect", "ofsfDIRECT" })
                 {
-                    var directMod = Initialize(path, JsonSerializer.Serialize(new { LoginBackend = mode, Enabled = true, DisableGuides = true, TunnelEnabled = true, AutoLogin = false, SandboxGacha = true, HideErrorOverlay = true }));
+                    var directMod = Initialize(path, JsonSerializer.Serialize(new { LoginBackend = mode, Enabled = true, DisableGuides = true, TunnelEnabled = true, AutoLogin = false, SandboxGacha = true, HideErrorOverlay = true, SkipHotUpdate = true }));
                     Require(Probe.Errors.Count == 0 && Probe.LoginInstalls == 1 && Probe.TunnelConstructors == 0 && Probe.GuideInstalls == 0 && Probe.OtherInstalls == 0 && Probe.FashionInstalls == 1,
                         "direct mode must own authentication and suppress Lolo-only extensions");
                     directMod.OnDeinitializeMelon();

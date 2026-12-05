@@ -8,6 +8,7 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="HiddenCharacters/overlay.zip" LogicalName="OFSF.HiddenCharacters.zip" />
     <!-- Retired: startup snapshots invoked lazy native singleton getters (0.9.4 regression). -->
     <Compile Remove="SceneDiagnostics.cs" />
     <Reference Include="MelonLoader"><HintPath>../../libs/MelonLoader.dll</HintPath><Private>false</Private></Reference>

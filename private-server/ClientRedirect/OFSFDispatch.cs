@@ -52,7 +52,8 @@ public sealed class OFSFDispatch : IDisposable
     public string CurrentVersion { get; }
     public int BundleCount { get; private set; }
     public int MissingBundleCount { get; private set; }
-    private sealed record Asset(string Path, long Size, string Digest, bool Bundle);
+    private sealed record Asset(string Path, long Size, string Digest, bool Bundle, byte[]? Content = null);
+    public bool RestoredCharacterResources { get; private set; }
 
     private readonly Func<string, CancellationToken, Task<byte[]?>>? photoFetcher;
     public OFSFDispatch(string gameRoot, int gatewayPort) : this(gameRoot, gatewayPort, null, null) { }
@@ -80,11 +81,21 @@ public sealed class OFSFDispatch : IDisposable
         string versionFile = Path.Combine(manifests, Prefix + ".version");
         // HostPlayMode selection is authoritative. CN clients require the installed cache;
         // never guess a version or substitute packaged/foreign-channel resources.
-        string patch = ReadText(versionFile);
+        string selectedPatch = ReadText(versionFile);
+        var restored = fixtureIdentity == null ? OFSFHiddenCharacters.For(build, selectedPatch) : null;
+        string patch = restored?.BaseVersion ?? selectedPatch;
         var original = OriginalResources(build, patch); // Policy is enforced even in synthetic fixtures.
         var identity = fixtureIdentity ?? original;
+        if (restored != null)
+        {
+            if (restored.BaseManifestSha256 != identity.PatchDigest) throw new InvalidDataException("Hidden character resource edition mismatch.");
+            foreach (var item in restored.Baseline) AddMemory(item.Key, item.Value);
+        }
         AddMetadata(versionFile);
-        byte[] active = AddManifest(manifests, patch, identity.PatchDigest);
+        byte[] active;
+        string activeName = Prefix + "_" + patch + ".bytes";
+        if (restored != null) active = restored.Baseline[activeName];
+        else active = AddManifest(manifests, patch, identity.PatchDigest);
         AddManifest(streaming, channel.Build, identity.BaseDigest);
         CurrentVersion = channel.Build + "_" + patch;
         // YooAsset file table: bundle name, flags, 32-byte content MD5, CRC32, UInt64 size.
@@ -104,10 +115,29 @@ public sealed class OFSFDispatch : IDisposable
             string packaged = Path.Combine(streaming, name);
             string? found = FindBundle(cached, packaged, size);
             BundleCount++;
+            if (assets.TryGetValue(name, out var embedded) && embedded.Content != null)
+            {
+                if (embedded.Size != size || embedded.Digest != digest) throw new InvalidDataException("Restored baseline bundle mismatch.");
+                continue;
+            }
             if (found == null) { MissingBundleCount++; continue; }
             assets.Add(name, new Asset(found, size, digest, true));
         }
         if (MissingBundleCount != 0) throw new InvalidDataException("Complete installed resources are required; active bundles are missing or wrong-sized. No files are downloaded.");
+        if (restored != null)
+        {
+            foreach (var item in restored.Public) AddMemory(item.Key, item.Value);
+            CurrentVersion = build + "_" + restored.Version;
+            BundleCount += restored.Public.Keys.Count(n => n.EndsWith(".bundle", StringComparison.Ordinal)) - 1;
+            RestoredCharacterResources = true;
+        }
+    }
+
+    private void AddMemory(string name, byte[] bytes)
+    {
+        bool bundle = name.EndsWith(".bundle", StringComparison.Ordinal);
+        string digest = Convert.ToHexString(bundle ? MD5.HashData(bytes) : SHA256.HashData(bytes)).ToLowerInvariant();
+        assets[name] = new Asset(name, bytes.Length, digest, bundle, bytes);
     }
 
     public void Start()
@@ -257,11 +287,15 @@ public sealed class OFSFDispatch : IDisposable
 
     private async Task Resource(NetworkStream output, Asset asset, string? range, bool head, CancellationToken ct)
     {
-        FileStream file;
+        Stream file;
         try
         {
-            EnsureSafe(asset.Path);
-            file = new FileStream(asset.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
+            if (asset.Content != null) file = new MemoryStream(asset.Content, writable: false);
+            else
+            {
+                EnsureSafe(asset.Path);
+                file = new FileStream(asset.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
+            }
             try
             {
                 if (file.Length != asset.Size) throw new IOException("Changed resource.");

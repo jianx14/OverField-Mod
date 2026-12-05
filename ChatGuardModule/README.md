@@ -1,8 +1,8 @@
-# ChatGuardModule 1.2.1
+# ChatGuardModule 1.2.2
 
-## 关闭定期统计日志
+## 已移除实时统计日志
 
-1.2.1 新增根级 `LogStats`，默认 true。在游戏工作目录的 `UserData/ChatGuard.json` 根对象加入 `"LogStats": false`，约 2 秒自动重读后停止每 10 秒的统计日志。聊天和技能拦截继续生效，加载提示、配置提示及配置错误警告仍保留。不修改 MelonLoader 或其他模块的日志。改回 true 可恢复统计输出。旧版 DLL 不支持此配置项，需要先热更新 DLL。
+1.2.2 直接移除定时统计日志、区间速率采样和相关调度，不再自动输出 `received`、`dropped`、`chatRx/s` 等实时统计。无需修改配置；旧配置中的 `LogStats` 字段会被忽略，即使为 true 也不会恢复输出。聊天与技能防护继续生效，保留加载提示、配置提示及配置错误警告。需要排查时仍可手动调用 `Entry.Diagnostics()` 获取累计计数。
 
 ## 1.2.0：交替表情洪峰保护
 
@@ -12,8 +12,7 @@
 - 原本只有通过内容检查才扣额度；本版在读取内容前预扣额度，非法内容和重复消息也会消耗读取预算，防止无限尝试导致字符串转换及 GC 压力。
 - 新增根级 `FloodMuteSeconds`，默认 5 秒，范围 0–300，设为 0 可关闭静默。玩家额度耗尽后静默 5 秒；静默中继续发送会续期，必须停发满 5 秒才恢复。静默仅按该 PlayerId 生效，不屏蔽全部聊天。持续快速发送的正常玩家也可能被静默。
 - 旧配置缺少 `FloodMuteSeconds` 会自动采用默认 5，无需删除原配置；配置文件不会自动补写此字段。普通重复检测和既有玩家、全局限流仍然保留。
-- 日志在 `totals:` 前新增 `window`、`chatRx/s`、`chatPass/s`、`spellRx/s`、`spellDrop/s`。它们是最近采样区间的平均速率，使用实际时间差，卡顿导致间隔增长时不会按固定十秒错误计算。累计字段仍从模块加载开始计数。
-- `chatPass/s` 专指实时消息处理器获准执行的数量，不代表屏幕最终显示条数；`dropped` 包含历史裁剪，不能总用 received−dropped 精确推算实时放行数。
+- 1.2.0 曾提供区间速率日志，已在 1.2.2 移除。手动诊断中的累计字段从模块加载开始计数；`dropped` 包含历史裁剪，不能总用 received−dropped 精确推算实时放行数。
 
 该优化减少了进入补丁之后的字符串读取工作，未改变前置收包、解码、IL2CPP detour 的开销。Received 在持续攻击期间依然会增加，它记录到达入口的数量，并不表示消息都被显示。
 
@@ -120,7 +119,7 @@ ModLoader.LogicLoader.Instance.LoadModuleFromFile(
 
 ## 日志与现场验证
 
-加载成功日志包含 `remote spell guard`。有拦截或错误时最多每 10 秒输出一次累计统计，不逐条记录恶意内容。`Entry.Diagnostics()` 也可读取：
+加载成功日志包含 `remote spell guard`。不再自动输出实时统计，也不逐条记录恶意内容。手动调用 `Entry.Diagnostics()` 可读取：
 
 - `active`：四个补丁安装是否完成。
 - `received` / `dropped` / `invalid` / `errors`：聊天接收、丢弃及历史裁剪、显示内容拒绝和读取异常计数。

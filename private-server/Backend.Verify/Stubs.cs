@@ -71,6 +71,7 @@ namespace OverField.PrivateServer
     }
     internal static class DefaultRegionSelection { internal static bool Install(HarmonyLib.Harmony harmony) => true; internal static void Stop() { } }
     internal static class SceneFashionCompatibility { internal static void Install(HarmonyLib.Harmony harmony) => BackendVerification.Probe.FashionInstalls++; }
+    internal static class OFSFCameraGuard { internal static void Install(HarmonyLib.Harmony harmony, string gameRoot) { } internal static void Tick() { } internal static void Stop() { } }
     internal static class OFSFLoginProgressUI { internal static void Draw(string? message) { } }
     public static class AutoLogin
     {
@@ -94,7 +95,7 @@ namespace OverField.PrivateServer
     public sealed class LocalLoginResult { }
     public sealed class OFSFClient : IDisposable
     {
-        public OFSFClient(string endpoint, string path, Action<string>? diagnostic = null) { }
+        public OFSFClient(string endpoint, string path, Action<string>? diagnostic = null, IReadOnlyList<string>? candidates = null) { }
         public Task<LocalLoginResult> LoginAsync() => Task.FromResult(new LocalLoginResult());
         public Task<OFSFRegistrationChallenge> GetAccountChallengeAsync(string username, bool registering) => Task.FromResult(new OFSFRegistrationChallenge("fixture", Array.Empty<byte>()));
         public Task RegisterAndSaveAsync(string username, string password, string id, string answer) => Task.CompletedTask;
@@ -109,6 +110,8 @@ namespace OverField.PrivateServer
         public string BaseUrl => "http://127.0.0.1:18082";
         public string ChannelName => "taptap";
         public string ProgramBuild => "2026-10-21-14-05-50";
+        public string CurrentVersion => ProgramBuild + "_2026-11-25-19-54-41";
+        public bool RestoredCharacterResources => false;
         public void Start() { }
         public void Dispose() { }
     }
@@ -117,6 +120,7 @@ namespace OverField.PrivateServer
         internal static bool CanPatch(MethodInfo method) => true;
         internal static void RequirePatchable(MethodInfo method) { }
     }
+    public static class OFSFResourceConfirm { public static void Install(HarmonyLib.Harmony harmony) { } }
     public static class OFSFSteamConfig { public static void Install(string origin, string build) { } }
     public static class DisableGuides { public static void Install(HarmonyLib.Harmony harmony) => BackendVerification.Probe.GuideInstalls++; }
     public static class SkipHotUpdate { public static void Install(HarmonyLib.Harmony harmony) => BackendVerification.Probe.OtherInstalls++; }

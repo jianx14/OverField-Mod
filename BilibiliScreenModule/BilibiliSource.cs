@@ -37,6 +37,24 @@ namespace BilibiliScreenModule
         private readonly string route = "/" + Convert.ToHexString(RandomNumberGenerator.GetBytes(32)) + "/video.mp4";
         private readonly string localUrl;
         private Uri? upstream;
+        private Uri[] upstreamCandidates = Array.Empty<Uri>();
+
+        private sealed class MediaFailure : InvalidOperationException
+        {
+            internal readonly bool RedirectRejected;
+            internal MediaFailure(string reason, bool redirectRejected = false) : base(reason) { RedirectRejected = redirectRejected; }
+        }
+        // Never use exception.Message here: HTTP/process exceptions can contain signed URLs.
+        public static string FailureSummary(Exception error) => error switch
+        {
+            MediaFailure known => known.Message,
+            UnauthorizedAccessException => "缓存目录访问被拒绝",
+            HttpRequestException http => http.StatusCode.HasValue ? "CDN HTTP " + (int)http.StatusCode.Value : "CDN连接失败",
+            IOException => "媒体读写失败（请检查磁盘空间与网络）",
+            OperationCanceledException => "下载取消或超时",
+            System.ComponentModel.Win32Exception => "本机ffmpeg无法启动",
+            _ => "媒体处理失败（" + error.GetType().Name + "）"
+        };
         private int disposed;
         private readonly object workersGate = new object();
         private readonly System.Collections.Generic.HashSet<Task> workers = new System.Collections.Generic.HashSet<Task>();
@@ -162,8 +180,8 @@ namespace BilibiliScreenModule
                 catch (OperationCanceledException) { Status = "预缓存已取消或超时"; throw; }
                 catch (Exception ex) when (ex is InvalidOperationException || ex is HttpRequestException || ex is IOException || ex is UnauthorizedAccessException || ex is System.ComponentModel.Win32Exception || ex is JsonException || ex is FormatException || ex is OverflowException || ex is InvalidCastException)
                 {
-                    fallbackReason = dashStage == "API" ? (ex.Message.Contains("API rejected") ? "B站 API 拒绝，可能需要登录或权限" : "DASH API 请求失败")
-                        : dashStage == "格式" ? "DASH 音画格式不支持" : Status.Contains("合流") ? "本机 ffmpeg 合流失败" : "本机音画下载失败";
+                    fallbackReason = (dashStage == "API" ? (ex.Message.Contains("API rejected") ? "B站 API 拒绝，可能需要登录或权限" : "DASH API 请求失败")
+                        : dashStage == "格式" ? "DASH 音画格式不支持" : Status.Contains("合流") ? "本机 ffmpeg 合流失败" : "本机音画下载失败") + "：" + FailureSummary(ex);
                 }
                 Status = "正在回退直连 MP4：" + fallbackReason;
                 JObject? play = null;
@@ -184,13 +202,15 @@ namespace BilibiliScreenModule
                     catch (InvalidOperationException ex) { lastUnsupported = ex; }
                 }
                 if (play == null || parts == null) throw new InvalidOperationException("Bilibili did not provide a supported H.264 progressive MP4; " + (lastUnsupported?.Message ?? "lower quality or login may be required."), lastUnsupported);
-                Uri? uri = null;
                 var candidates = new System.Collections.Generic.List<string?> { parts[0]?["url"]?.Value<string>() };
                 if (parts[0]?["backup_url"] is JArray backups)
                     foreach (var backup in backups) if (backup.Type == JTokenType.String) candidates.Add(backup.Value<string>());
+                var trusted = new List<Uri>();
                 foreach (string? candidate in candidates)
-                    if (Uri.TryCreate(candidate, UriKind.Absolute, out var parsed) && IsAllowedCdn(parsed)) { uri = parsed; break; }
-                if (uri == null) throw new InvalidOperationException("Bilibili returned only untrusted or non-HTTPS media addresses (primary and backups rejected).");
+                    if (Uri.TryCreate(candidate, UriKind.Absolute, out var parsed) && IsAllowedCdn(parsed) && !trusted.Contains(parsed) && trusted.Count < 4) trusted.Add(parsed);
+                if (trusted.Count == 0) throw new InvalidOperationException("Bilibili returned only untrusted or non-HTTPS media addresses (primary and backups rejected).");
+                Volatile.Write(ref upstreamCandidates, trusted.ToArray());
+                var uri = trusted[0];
                 linked.Token.ThrowIfCancellationRequested();
                 ActualQuality = play["quality"]?.Value<int>() ?? 0;
                 Title = view["title"]?.Value<string>() ?? bvid;
@@ -387,15 +407,15 @@ namespace BilibiliScreenModule
             finally { if (!success) DashMedia.DeleteDirectory(directory); }
         }
 
-        private async Task<long> DownloadAsync(Uri uri, string path, long budget, string stage, CancellationToken token)
+        private async Task<long> DownloadAsync(Uri uri, string path, long budget, string stage, CancellationToken token, Action<int>? received = null)
         {
             // Initial and redirect destinations are checked; never use default request credentials.
             if (!IsAllowedCdn(uri)) throw new InvalidOperationException("Untrusted DASH media address.");
             if (budget <= 0) throw new InvalidOperationException("DASH ingress budget exhausted.");
             using var response = await SendMediaAsync(uri, HttpMethod.Get, null, null, token).ConfigureAwait(false);
-            if (response.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException("DASH download failed.");
+            if (response.StatusCode != HttpStatusCode.OK) throw new MediaFailure(stage + "：CDN HTTP " + (int)response.StatusCode);
             long? advertised = response.Content.Headers.ContentLength;
-            if (advertised.HasValue && (advertised.Value <= 0 || advertised.Value > budget)) throw new InvalidOperationException("DASH download exceeds the 2 GiB media limit.");
+            if (advertised.HasValue && (advertised.Value <= 0 || advertised.Value > budget)) throw new MediaFailure(stage + "：媒体大小无效或超过剩余2GiB下载额度");
             using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
             using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true);
             byte[] buffer = new byte[65536];
@@ -411,17 +431,18 @@ namespace BilibiliScreenModule
                 if (total >= budget)
                 {
                     if (advertised == total) break;
-                    throw new InvalidOperationException("DASH download exceeds the 2 GiB media limit.");
+                    throw new MediaFailure(stage + "：媒体大小无效或超过剩余2GiB下载额度");
                 }
                 int count = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, budget - total)), idle.Token).ConfigureAwait(false);
                 if (count == 0) break;
-                if (count > budget - total) throw new InvalidOperationException("DASH download exceeds the 2 GiB media limit.");
+                if (count > budget - total) throw new MediaFailure(stage + "：媒体大小无效或超过剩余2GiB下载额度");
+                received?.Invoke(count);
                 await output.WriteAsync(buffer.AsMemory(0, count), idle.Token).ConfigureAwait(false);
                 total += count;
                 if (progress.ElapsedMilliseconds >= 500) { ReportProgress(); progress.Restart(); }
             }
             ReportProgress();
-            if (total == 0 || (advertised.HasValue && total != advertised.Value)) throw new InvalidOperationException("Incomplete DASH download.");
+            if (total == 0 || (advertised.HasValue && total != advertised.Value)) throw new MediaFailure(stage + "：下载为空或长度不完整（已读" + total + "字节）");
             return total;
         }
 
@@ -550,8 +571,40 @@ namespace BilibiliScreenModule
             }
         }
 
-        private async Task<HttpResponseMessage> SendMediaAsync(Uri uri, HttpMethod method, string? range, string? ifRange, CancellationToken token)
+        internal async Task<HttpResponseMessage> SendMediaAsync(Uri uri, HttpMethod method, string? range, string? ifRange, CancellationToken token)
         {
+            try { return await SendMediaCoreAsync(uri, method, range, ifRange, token).ConfigureAwait(false); }
+            catch (MediaFailure ex) when (ex.RedirectRejected && IsAllowedCdn(uri)
+                && uri.IdnHost.StartsWith("upos-", StringComparison.OrdinalIgnoreCase)
+                && uri.IdnHost.EndsWith(".bilivideo.com", StringComparison.OrdinalIgnoreCase)
+                && uri.AbsolutePath.StartsWith("/upgcxcode/", StringComparison.Ordinal))
+            {
+                // Some UPOS hosts redirect to third-party nodes. Keep the original signed
+                // object path/query and retry fixed bilivideo mirrors; never follow that target.
+                string failure = ex.Message;
+                foreach (string host in new[] { "upos-sz-mirrorcos.bilivideo.com", "upos-sz-mirrorali.bilivideo.com" })
+                {
+                    if (host.Equals(uri.IdnHost, StringComparison.OrdinalIgnoreCase)) continue;
+                    token.ThrowIfCancellationRequested();
+                    var mirror = new UriBuilder(uri) { Host = host }.Uri;
+                    try
+                    {
+                        var response = await SendMediaCoreAsync(mirror, method, range, ifRange, token).ConfigureAwait(false);
+                        if (response.StatusCode == HttpStatusCode.OK || response.StatusCode == HttpStatusCode.PartialContent || response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable) return response;
+                        failure = "固定CDN HTTP " + (int)response.StatusCode;
+                        response.Dispose();
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception error) when (error is MediaFailure || error is HttpRequestException || error is OperationCanceledException || error is IOException)
+                    { failure = FailureSummary(error); }
+                }
+                throw new MediaFailure("CDN重定向被拒绝，固定CDN回退失败：" + failure);
+            }
+        }
+
+        private async Task<HttpResponseMessage> SendMediaCoreAsync(Uri uri, HttpMethod method, string? range, string? ifRange, CancellationToken token)
+        {
+            if (!IsAllowedCdn(uri)) throw new MediaFailure("媒体地址未通过安全校验");
             for (int redirects = 0; redirects <= 3; redirects++)
             {
                 using var request = CreateRequest(method, uri);
@@ -561,14 +614,14 @@ namespace BilibiliScreenModule
                 headerTimeout.CancelAfter(TimeSpan.FromSeconds(20));
                 var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token).ConfigureAwait(false);
                 int status = (int)response.StatusCode;
-                if (status < 300 || status > 399) return response;
+                if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) return response;
                 var location = response.Headers.Location;
                 response.Dispose();
-                if (location == null || redirects == 3) throw new InvalidOperationException("Media redirect limit exceeded.");
+                if (location == null || redirects == 3) throw new MediaFailure("CDN重定向缺少目标或超过3次上限");
                 uri = location.IsAbsoluteUri ? location : new Uri(uri, location);
-                if (!IsAllowedCdn(uri)) throw new InvalidOperationException("Untrusted media redirect rejected.");
+                if (!IsAllowedCdn(uri)) throw new MediaFailure("CDN重定向目标未通过HTTPS域名或端口校验", true);
             }
-            throw new InvalidOperationException("Media redirect limit exceeded.");
+            throw new MediaFailure("CDN重定向缺少目标或超过3次上限");
         }
 
         internal static bool ValidRange(string range)

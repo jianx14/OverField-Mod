@@ -39,13 +39,38 @@ namespace BilibiliScreenModule
             try
             {
                 string output = Path.Combine(directory, "movie.mp4");
-                await DownloadAsync(uri, output, DashMedia.MaxBytes, "完整 MP4", token).ConfigureAwait(false);
-                using (var probe = File.OpenRead(output))
+                var candidates = Volatile.Read(ref upstreamCandidates);
+                if (candidates.Length == 0) candidates = new[] { uri };
+                long remaining = DashMedia.MaxBytes;
+                bool downloaded = false;
+                string failure = "无可用CDN";
+                int attempted = 0;
+                foreach (var candidate in candidates)
                 {
-                    var header = new byte[12];
-                    if (probe.Read(header, 0, header.Length) != header.Length || header[4] != 'f' || header[5] != 't' || header[6] != 'y' || header[7] != 'p')
-                        throw new InvalidOperationException("Downloaded media has no MP4 file header.");
+                    token.ThrowIfCancellationRequested();
+                    if (remaining <= 0) break;
+                    attempted++;
+                    try
+                    {
+                        await DownloadAsync(candidate, output, remaining, "完整 MP4", token, count => remaining -= count).ConfigureAwait(false);
+                        using (var probe = File.OpenRead(output))
+                        {
+                            var header = new byte[12];
+                            if (probe.Read(header, 0, header.Length) != header.Length || header[4] != 'f' || header[5] != 't' || header[6] != 'y' || header[7] != 'p')
+                                throw new MediaFailure("CDN返回内容不是MP4文件");
+                        }
+                        downloaded = true;
+                        break;
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception ex) when (ex is InvalidOperationException || ex is HttpRequestException || ex is IOException || ex is OperationCanceledException)
+                    {
+                        failure = ex is OperationCanceledException ? "当前CDN响应超时" : FailureSummary(ex);
+                        File.Delete(output); // A failed attempt must not poison the next CreateNew download.
+                        Status = "正在尝试备用CDN（" + attempted + "/" + candidates.Length + "）：" + failure;
+                    }
                 }
+                if (!downloaded) throw new MediaFailure("已尝试" + attempted + "个CDN；" + failure);
                 token.ThrowIfCancellationRequested();
                 mediaDirectories.Add(directory);
                 Volatile.Write(ref localMedia, output);

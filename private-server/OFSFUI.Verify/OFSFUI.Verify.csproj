@@ -10,6 +10,8 @@
     <Compile Include="../ClientRedirect/OFSFRegistrationUI.cs" Link="OFSFRegistrationUI.cs" />
     <!-- Link the real safe-exception contract too. No transport is instantiated. -->
     <Compile Include="../ClientRedirect/OFSFClient.cs" Link="OFSFClient.cs" />
+    <Compile Include="../ClientRedirect/OFSFEndpoint.cs" Link="OFSFEndpoint.cs" />
+    <Compile Include="../ClientRedirect/OFSFNodeSelector.cs" Link="OFSFNodeSelector.cs" />
     <Compile Include="../ClientRedirect/LocalLoginClient.cs" Link="LocalLoginClient.cs" />
   </ItemGroup>
 </Project>

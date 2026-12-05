@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
-    <AssemblyName>ChatGuardModule</AssemblyName><Version>1.2.1</Version>
+    <AssemblyName>ChatGuardModule</AssemblyName><Version>1.2.2</Version>
     <ModuleId>chat_guard</ModuleId><ModulePriority>10</ModulePriority><ModuleNotes>聊天与网络单位技能防刷保护</ModuleNotes>
     <GenerateDependencyFile>false</GenerateDependencyFile><ProduceReferenceAssembly>false</ProduceReferenceAssembly>
   </PropertyGroup>

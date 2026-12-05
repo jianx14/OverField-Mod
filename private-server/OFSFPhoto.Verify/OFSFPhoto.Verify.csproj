@@ -1,4 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net6.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><LangVersion>latest</LangVersion></PropertyGroup>
-  <ItemGroup><Compile Include="../ClientRedirect/ScenePacketDiagnostics.cs" Link="ScenePacketDiagnostics.cs" /><Compile Include="../ClientRedirect/OFSFClient.cs" Link="OFSFClient.cs" /><Compile Include="../ClientRedirect/LocalLoginClient.cs" Link="LocalLoginClient.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../ClientRedirect/ScenePacketDiagnostics.cs" Link="ScenePacketDiagnostics.cs" /><Compile Include="../ClientRedirect/OFSFClient.cs" Link="OFSFClient.cs" /><Compile Include="../ClientRedirect/LocalLoginClient.cs" Link="LocalLoginClient.cs" /><Compile Include="../ClientRedirect/OFSFEndpoint.cs" Link="OFSFEndpoint.cs" /><Compile Include="../ClientRedirect/OFSFNodeSelector.cs" Link="OFSFNodeSelector.cs" /></ItemGroup>
 </Project>

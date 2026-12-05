@@ -15,7 +15,7 @@ namespace ChineseChessModule;
 
 public sealed class TableState
 {
-    public string Owner = "", Name = "", Instance = "", Red = "", Black = "";
+    public string Owner = "", Name = "", Instance = "", Red = "", Black = "", BlackName = "";
     public ChessGame Game = new();
     public float X, Y, Z, Yaw;
     public double Seen;
@@ -31,7 +31,7 @@ public sealed class ChessRuntime : IDisposable
     private const int MaxTables = 32, MaxMessage = 8192, MaxPending = 256;
     private sealed class Packet
     {
-        public string Magic = "", Kind = "", Owner = "", Instance = "", Name = "", Red = "", Black = "";
+        public string Magic = "", Kind = "", Owner = "", Instance = "", Name = "", Red = "", Black = "", BlackName = "";
         public long Revision;
         public int From = -1, To = -1;
         public float X, Y, Z, Yaw;
@@ -73,6 +73,32 @@ public sealed class ChessRuntime : IDisposable
     public int SelectedIndex = -1;
     public bool PanelRequested;
     public TableState? Current => Tables.TryGetValue(Selected, out var table) ? table : null;
+    // Derive the prominent turn display from authoritative state, never Notice
+    // (which may still contain a message from a previous move).
+    public (string Title, string Detail, bool Attention) TurnPrompt
+    {
+        get
+        {
+            var table = Current;
+            if (table == null) return ("尚未选择棋桌", "放置棋盘创建房间，或点击棋盘加入", false);
+            var game = table.Game;
+            Side? mine = table.Local ? game.Turn : Self.Length == 0 ? null :
+                Self == table.Red ? Side.Red : Self == table.Black ? Side.Black : null;
+            string role = mine.HasValue ? "你执" + (mine == Side.Red ? "红方" : "黑方") : "你正在旁观";
+            string turn = game.Turn == Side.Red ? "红方" : "黑方";
+            if (game.Finished)
+            {
+                string result = game.Winner.HasValue ? (game.Winner == Side.Red ? "红方胜利" : "黑方胜利") : "对局结束";
+                return (result, (mine.HasValue && game.Winner.HasValue ? (mine == game.Winner ? "你赢了" : "你输了") + " · " : "") + role, false);
+            }
+            if (!table.Local && !Ready) return ("等待网络就绪", role + " · 连接恢复后继续对局", false);
+            if (!table.Local && table.Black.Length == 0) return ("等待黑方入座", role + " · 双方入座后开始走棋", false);
+            bool check = game.InCheck(game.Turn);
+            if (!mine.HasValue) return (turn + "走棋" + (check ? " · 被将军" : ""), role + " · 当前轮到" + turn, check);
+            if (mine == game.Turn) return (check ? "你被将军了！" : "轮到你走棋", role + " · " + (check ? "请先解除将军" : "请选择棋子和落点"), true);
+            return ("等待对方走棋", role + " · 当前轮到" + turn + (check ? "（被将军）" : ""), false);
+        }
+    }
     private double Now => _clock.Elapsed.TotalSeconds;
     private string Self => _client?.SessionId ?? "";
     private bool Ready => !_disposed && _ready && ReferenceEquals(_client, _network.Client) &&
@@ -224,11 +250,12 @@ public sealed class ChessRuntime : IDisposable
         table.X = position.x; table.Y = position.y; table.Z = position.z; table.Yaw = t.eulerAngles.y;
         table.Seen = Now; return true;
     }
-    private static string PlayerName()
+    private static string CleanName(string? name)
     {
-        string name = TipMsgCore.i?.mainplayername ?? "棋友";
-        return name.Length <= 64 ? name : name.Substring(0, 64);
+        if (string.IsNullOrWhiteSpace(name)) return "";
+        return new string(name.Where(c => !char.IsControl(c)).Take(64).ToArray()).Trim();
     }
+    private static string PlayerName() => CleanName(TipMsgCore.i?.mainplayername) is { Length: > 0 } name ? name : "棋友";
     public void Join()
     {
         if (_disposed) return;
@@ -319,7 +346,7 @@ public sealed class ChessRuntime : IDisposable
     private void Publish(TableState table)
     {
         var p = For(table, "snapshot");
-        p.Name = table.Name; p.Red = table.Red; p.Black = table.Black;
+        p.Name = table.Name; p.Red = table.Red; p.Black = table.Black; p.BlackName = table.BlackName;
         p.X = table.X; p.Y = table.Y; p.Z = table.Z; p.Yaw = table.Yaw;
         p.Turn = (int)table.Game.Turn; p.Winner = table.Game.Winner.HasValue ? (int)table.Game.Winner.Value : -1;
         p.Finished = table.Game.Finished; p.GameRevision = table.Game.Revision;
@@ -415,11 +442,17 @@ public sealed class ChessRuntime : IDisposable
         switch (p.Kind)
         {
             case "join":
-                if (sender != table.Red && table.Black.Length == 0) { table.Black = sender; Changed(table); }
+                if (sender != table.Red && table.Black.Length == 0)
+                {
+                    table.Black = sender;
+                    // Use the relay's sender name, never a name claimed in the join payload.
+                    table.BlackName = CleanName(message.Name);
+                    Changed(table);
+                }
                 else Publish(table);
                 break;
             case "leave":
-                if (sender == table.Black) { table.Black = ""; Changed(table); }
+                if (sender == table.Black) { table.Black = ""; table.BlackName = ""; Changed(table); }
                 break;
             case "resign":
                 if (sender == table.Black && !table.Game.Finished) { table.Game.Resign(Side.Black); Changed(table); }
@@ -438,7 +471,7 @@ public sealed class ChessRuntime : IDisposable
     {
         if (p.Owner != sender || p.Red != sender || !ValidId(p.Red) ||
             (p.Black != "" && (!ValidId(p.Black) || p.Black == p.Red)) ||
-            p.Name == null || p.Name.Length > 64 || !ValidCoordinate(p.X) || !ValidCoordinate(p.Y) || !ValidCoordinate(p.Z) ||
+            p.Name == null || p.Name.Length > 64 || p.BlackName == null || p.BlackName.Length > 64 || !ValidCoordinate(p.X) || !ValidCoordinate(p.Y) || !ValidCoordinate(p.Z) ||
             float.IsNaN(p.Yaw) || float.IsInfinity(p.Yaw) || Math.Abs(p.Yaw) > 36000 ||
             p.GameRevision < 0 || p.GameRevision > 10000000 || p.Turn < 0 || p.Turn > 1 || p.Winner < -1 || p.Winner > 1 ||
             (p.Finished != (p.Winner >= 0)) || _retired.ContainsKey(sender + "/" + p.Instance)) return;
@@ -451,8 +484,8 @@ public sealed class ChessRuntime : IDisposable
         if (table == null) { table = new TableState { Owner = sender }; Tables.Add(sender, table); }
         else if (table.Instance != p.Instance) Retire(sender, table.Instance);
         bool changed = table.Instance != p.Instance || table.Revision != p.Revision;
-        table.Instance = p.Instance; table.Name = string.IsNullOrEmpty(senderName) ? p.Name : senderName.Length <= 64 ? senderName : senderName.Substring(0, 64);
-        table.Red = p.Red; table.Black = p.Black; table.Revision = p.Revision;
+        table.Instance = p.Instance; table.Name = CleanName(string.IsNullOrEmpty(senderName) ? p.Name : senderName);
+        table.Red = p.Red; table.Black = p.Black; table.BlackName = p.Black.Length == 0 ? "" : CleanName(p.BlackName); table.Revision = p.Revision;
         table.Game = game; table.X = p.X; table.Y = p.Y; table.Z = p.Z; table.Yaw = p.Yaw; table.Seen = Now;
         if (Selected == sender && changed) { ClearSelection(); Notice = game.Status; }
     }

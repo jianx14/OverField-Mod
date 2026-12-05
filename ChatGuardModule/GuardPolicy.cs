@@ -3,7 +3,6 @@ namespace ChatGuardModule;
 public sealed class GuardOptions
 {
     public bool Enabled { get; set; } = true;
-    public bool LogStats { get; set; } = true;
     public int PlayerBurst { get; set; } = 4;
     public double PlayerPerSecond { get; set; } = 0.8;
     public int GlobalBurst { get; set; } = 24;

@@ -28,7 +28,12 @@ public sealed class OFSFClient : IDisposable
 {
     private const string Realm = "overfield-local-v1";
     private const int BodyLimit = 4096;
-    private readonly Uri endpoint;
+    private OFSFEndpoint server;
+    private Uri endpoint => server.Origin;
+    private Task<OFSFEndpoint> selection;
+    private readonly string[]? candidateLinks;
+    private readonly Func<IReadOnlyList<string>, Action<string>?, CancellationToken, Task<OFSFEndpoint>> selectNodes;
+    private readonly Uri[] mirrorOrigins;
     private readonly string accountFile;
     private readonly Action<string>? diagnostic;
     private readonly CancellationTokenSource lifetime = new();
@@ -49,16 +54,18 @@ public sealed class OFSFClient : IDisposable
 
     /// <param name="endpoint">HTTPS origin including the public TLS port; paths are not accepted.</param>
     /// <param name="accountFile">Account JSON; registration creates it only when absent.</param>
-    public OFSFClient(string endpoint, string accountFile, Action<string>? diagnostic = null)
-        : this(endpoint, accountFile, diagnostic, null) { }
+    public OFSFClient(string endpoint, string accountFile, Action<string>? diagnostic = null, IReadOnlyList<string>? candidates = null)
+        : this(endpoint, accountFile, diagnostic, null, candidates) { }
 
-    internal OFSFClient(string endpoint, string accountFile, Action<string>? diagnostic, Func<HttpMessageHandler>? testHandler)
+    internal OFSFClient(string endpoint, string accountFile, Action<string>? diagnostic, Func<HttpMessageHandler>? testHandler, IReadOnlyList<string>? candidates = null,
+        Func<IReadOnlyList<string>, Action<string>?, CancellationToken, Task<OFSFEndpoint>>? testSelector = null)
     {
-        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
-            string.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length != 0 || uri.Query.Length != 0 ||
-            uri.Fragment.Length != 0 || uri.AbsolutePath != "/")
-            throw new ArgumentException("OF-SF endpoint must be an HTTPS origin.", nameof(endpoint));
-        this.endpoint = uri;
+        server = OFSFEndpoint.Parse(endpoint);
+        candidateLinks = candidates?.ToArray();
+        mirrorOrigins = candidateLinks?.Select(link => OFSFEndpoint.Parse(link).Origin).ToArray() ?? Array.Empty<Uri>();
+        selectNodes = testSelector ?? ((links, log, ct) => OFSFNodeSelector.SelectAsync(links, log, ct));
+        selection = candidateLinks == null ? Task.FromResult(server)
+            : Task.Run(() => selectNodes(candidateLinks, diagnostic, lifetime.Token));
         this.accountFile = Path.GetFullPath(accountFile);
         this.diagnostic = diagnostic;
         this.testHandler = testHandler;
@@ -129,7 +136,7 @@ public sealed class OFSFClient : IDisposable
                 _ = Ticket(receipt.RootElement);
                 confirmed = true;
                 // Never persist server tickets or the captcha; normal login reserves a fresh game ticket.
-                byte[] account = JsonSerializer.SerializeToUtf8Bytes(new { endpoint = endpoint.AbsoluteUri, username, password });
+                byte[] account = JsonSerializer.SerializeToUtf8Bytes(new { endpoint = server.Pin == null ? endpoint.AbsoluteUri : server.ToString(), username, password });
                 await file.WriteAsync(account, timeout.Token).ConfigureAwait(false);
                 await file.FlushAsync(timeout.Token).ConfigureAwait(false);
                 file.Flush(true);
@@ -187,7 +194,7 @@ public sealed class OFSFClient : IDisposable
                 if (Identity(launch.RootElement) != slot) throw InvalidResponse();
                 result = new LocalLoginResult(slot, username, Ticket(launch.RootElement));
                 authenticated = true;
-                await file.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new { endpoint = endpoint.AbsoluteUri, username, password }), timeout.Token).ConfigureAwait(false);
+                await file.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new { endpoint = server.Pin == null ? endpoint.AbsoluteUri : server.ToString(), username, password }), timeout.Token).ConfigureAwait(false);
                 await file.FlushAsync(timeout.Token).ConfigureAwait(false);
                 file.Flush(true);
             }
@@ -231,18 +238,36 @@ public sealed class OFSFClient : IDisposable
     }
 
     /// <summary>Always authenticates the password again and reserves a fresh native game ticket.</summary>
-    public Task<LocalLoginResult> LoginAsync() => LoginFreshAsync(true);
+    public Task<LocalLoginResult> LoginAsync()
+    {
+        Task<OFSFEndpoint> attempt;
+        lock (sync)
+        {
+            ThrowIfDisposed();
+            // Only a new explicit login may replace a failed discovery. Never retry a POST,
+            // a canceled discovery, or a successfully selected realm. Pending callers share
+            // one probe task even while their account operations wait on loginGate.
+            if (candidateLinks != null && selection.IsFaulted)
+                selection = Task.Run(() => selectNodes(candidateLinks, diagnostic, lifetime.Token));
+            attempt = selection;
+        }
+        return LoginFreshAsync(true, attempt);
+    }
 
-    private async Task<LocalLoginResult> LoginFreshAsync(bool publish)
+    private async Task<LocalLoginResult> LoginFreshAsync(bool publish, Task<OFSFEndpoint>? explicitSelection = null)
     {
         ThrowIfDisposed();
         await loginGate.WaitAsync(lifetime.Token).ConfigureAwait(false);
+        string stage = "node-selection";
         try
         {
             if (publish) lock (sync) { clientTicket = null; unusedGrant = null; }
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
             var ct = timeout.Token;
+            if (explicitSelection == null) await SelectServerAsync(ct).ConfigureAwait(false);
+            else server = await explicitSelection.WaitAsync(ct).ConfigureAwait(false);
+            stage = "account-file-read";
             using var file = new FileStream(accountFile, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true);
             if (file.CanSeek && file.Length > 16384) throw new InvalidOperationException("OF-SF account file is too large.");
             using var memory = new MemoryStream();
@@ -264,16 +289,31 @@ public sealed class OFSFClient : IDisposable
             }
             if (account.RootElement.TryGetProperty("endpoint", out var binding) &&
                 binding.ValueKind != JsonValueKind.Null && binding.GetString() is { Length: > 0 } address &&
-                (!Uri.TryCreate(address, UriKind.Absolute, out var bound) || bound != endpoint))
+                !IsAccountBound(address))
                 throw ReportFailure("OF-SF account endpoint does not match OFSFEndpoint in private-server.json.");
+            stage = "account-login";
             using var login = await PostAsync("/local/v1/accounts/login", new { username, password }, ct).ConfigureAwait(false);
+            stage = "login-response";
             string slot = Identity(login.RootElement);
             string ticket = Ticket(login.RootElement);
+            stage = "game-ticket";
             using var launch = await PostAsync("/local/v1/accounts/launch", new { slot, ticket }, ct).ConfigureAwait(false);
+            stage = "ticket-response";
             if (Identity(launch.RootElement) != slot) throw InvalidResponse();
             var result = new LocalLoginResult(slot, username, Ticket(launch.RootElement));
             if (publish) lock (sync) { ThrowIfDisposed(); clientTicket = result.GatewayToken; unusedGrant = result.GatewayToken; unusedGrantDeadline = Environment.TickCount64 + 45000; }
             return result;
+        }
+        catch (Exception ex)
+        {
+            // Never log exception messages, account paths, bodies or credentials.
+            for (Exception? cause = ex; cause != null; cause = cause.InnerException)
+            {
+                SafeDiagnostic("[Account] stage=" + stage + " error=" + cause.GetType().Name +
+                    " hresult=" + cause.HResult.ToString("X8") +
+                    (cause is SocketException socket ? " socket=" + socket.SocketErrorCode : ""));
+            }
+            throw;
         }
         finally { loginGate.Release(); }
     }
@@ -307,6 +347,7 @@ public sealed class OFSFClient : IDisposable
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            await SelectServerAsync(timeout.Token).ConfigureAwait(false);
             using var handler = testHandler?.Invoke() ?? new SocketsHttpHandler
             {
                 AllowAutoRedirect = false, UseProxy = false, UseCookies = false,
@@ -351,6 +392,7 @@ public sealed class OFSFClient : IDisposable
 
     private async Task<JsonDocument> PostAsync(string path, object payload, CancellationToken ct, bool registrationChallenge = false)
     {
+        await SelectServerAsync(ct).ConfigureAwait(false);
         // HttpClient provides bounded HTTP/1 parsing (including chunked responses). The connection
         // callback supplies an already authenticated TLS stream with the OF-SF routing prefix.
         using var handler = testHandler?.Invoke() ?? new SocketsHttpHandler
@@ -418,8 +460,30 @@ public sealed class OFSFClient : IDisposable
         return Parse(buffer.ToArray());
     }
 
+    private async Task SelectServerAsync(CancellationToken ct)
+    {
+        Task<OFSFEndpoint> attempt;
+        lock (sync) attempt = selection;
+        server = await attempt.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    internal bool IsAccountBound(string address)
+    {
+        OFSFEndpoint bound;
+        try { bound = OFSFEndpoint.Parse(address); } catch (ArgumentException) { return false; }
+        var trusted = OFSFEndpoint.Parse(OFSFNodeSelector.DefaultLinks[0]);
+        bool builtInMirror = server.Pin == trusted.Pin && OFSFNodeSelector.DefaultLinks.Any(link => OFSFEndpoint.Parse(link).Origin == bound.Origin);
+        if (bound.Pin != null) return bound.Pin == server.Pin &&
+            (bound.Origin == endpoint || builtInMirror || mirrorOrigins.Contains(bound.Origin));
+        if (bound.Origin == endpoint) return true;
+        // Only the user's supplied mirror group may adopt the known previous service origin.
+        // Arbitrary old origins and different fingerprints are rejected; account files stay untouched.
+        return server.Pin == trusted.Pin && (builtInMirror || bound.Origin == new Uri("https://home-www.u3980474.nyat.app:18443/"));
+    }
+
     private async Task<Stream> OpenAsync(string route, CancellationToken ct)
     {
+        await SelectServerAsync(ct).ConfigureAwait(false);
         var tcp = new TcpClient { NoDelay = true };
         lock (sync)
         {
@@ -432,8 +496,9 @@ public sealed class OFSFClient : IDisposable
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
             await tcp.ConnectAsync(endpoint.IdnHost, endpoint.Port, timeout.Token).ConfigureAwait(false);
-            // No validation callback or custom trust store: system trust AND hostname are mandatory.
-            tls = new SslStream(tcp.GetStream(), false);
+            // r30: an explicit link pin authenticates the leaf DER certificate, including IP origins.
+            // Links without pins retain normal platform trust and hostname validation.
+            tls = new SslStream(tcp.GetStream(), false, (_, cert, _, errors) => server.ValidateCertificate(cert, errors));
             await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
                 TargetHost = endpoint.IdnHost,
@@ -474,6 +539,7 @@ public sealed class OFSFClient : IDisposable
 
     private async Task BridgeAsync(TcpClient local)
     {
+        string stage = "native-login-frame";
         try
         {
             local.NoDelay = true;
@@ -481,6 +547,7 @@ public sealed class OFSFClient : IDisposable
             using var plain = local.GetStream();
             (uint packetId, string presented) = await ReadLoginFrameAsync(plain, cancelled.Token).ConfigureAwait(false);
             string fresh;
+            stage = "grant-validation";
             await bridgeLoginGate.WaitAsync(cancelled.Token).ConfigureAwait(false);
             try
             {
@@ -490,21 +557,27 @@ public sealed class OFSFClient : IDisposable
                     fresh = Environment.TickCount64 < unusedGrantDeadline ? unusedGrant! : null!;
                     unusedGrant = null; // A grant is never retried after a failed connection.
                 }
-                if (fresh == null) fresh = (await LoginFreshAsync(false).ConfigureAwait(false)).GatewayToken;
+                if (fresh == null)
+                {
+                    stage = "fresh-grant";
+                    fresh = (await LoginFreshAsync(false).ConfigureAwait(false)).GatewayToken;
+                }
                 lock (sync) if (presented != clientTicket) throw new IOException("OF-SF login changed.");
             }
             finally { bridgeLoginGate.Release(); }
+            stage = "game-connect";
             using var remote = await OpenAsync("GAME", cancelled.Token).ConfigureAwait(false);
+            stage = "game-login-write";
             await remote.WriteAsync(LoginFrame(packetId, fresh), cancelled.Token).ConfigureAwait(false);
-            var upstream = PumpAsync(plain, remote, cancelled.Token);
-            var downstream = PumpAsync(remote, plain, cancelled.Token, new ScenePacketDiagnostics(diagnostic));
-            await Task.WhenAny(upstream, downstream).ConfigureAwait(false);
-            cancelled.Cancel();
-            local.Dispose();
-            remote.Dispose();
-            await Task.WhenAll(upstream, downstream).ConfigureAwait(false);
+            stage = "relay";
+            await RelayAsync(plain, remote, cancelled.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or ObjectDisposedException or HttpRequestException or InvalidOperationException or JsonException or UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or ObjectDisposedException or HttpRequestException or InvalidOperationException or JsonException or UnauthorizedAccessException)
+        {
+            // Direction-level relay events report the initiating EOF/fault before peer teardown.
+            if (stage != "relay" && !lifetime.IsCancellationRequested)
+                SafeDiagnostic("[Bridge] stage=" + stage + " error=" + ex.GetType().Name);
+        }
         finally
         {
             sockets.TryRemove(local, out _);
@@ -603,16 +676,51 @@ public sealed class OFSFClient : IDisposable
         }
     }
 
-    private static async Task PumpAsync(Stream source, Stream target, CancellationToken ct, ScenePacketDiagnostics? observer = null)
+    private void SafeDiagnostic(string text)
+    {
+        try { diagnostic?.Invoke(text); } catch { }
+    }
+
+    internal async Task RelayAsync(Stream plain, Stream remote, CancellationToken ct)
+    {
+        using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var upstream = RelayDirectionAsync(plain, remote, "upstream", cancelled.Token);
+        var downstream = RelayDirectionAsync(remote, plain, "downstream", cancelled.Token, new ScenePacketDiagnostics(diagnostic));
+        await Task.WhenAny(upstream, downstream).ConfigureAwait(false);
+        cancelled.Cancel();
+        plain.Dispose();
+        remote.Dispose();
+        await Task.WhenAll(upstream, downstream).ConfigureAwait(false);
+    }
+
+    internal async Task RelayDirectionAsync(Stream source, Stream target, string direction, CancellationToken ct, ScenePacketDiagnostics? observer = null)
+    {
+        // Direction is locally assigned, never derived from the wire or account data.
+        if (direction != "upstream" && direction != "downstream") throw new ArgumentException(nameof(direction));
+        try
+        {
+            await PumpAsync(source, target, ct, observer).ConfigureAwait(false);
+            if (!ct.IsCancellationRequested) SafeDiagnostic("[Bridge] stage=relay direction=" + direction + " end=EOF");
+        }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+                SafeDiagnostic("[Bridge] stage=relay direction=" + direction + " error=" + ex.GetType().Name);
+            throw;
+        }
+    }
+
+    internal static async Task PumpAsync(Stream source, Stream target, CancellationToken ct, ScenePacketDiagnostics? observer = null)
     {
         var buffer = new byte[65536];
         while (true)
         {
-            using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            idle.CancelAfter(TimeSpan.FromSeconds(150));
-            int count = await source.ReadAsync(buffer.AsMemory(), idle.Token).ConfigureAwait(false);
+            // An established GAME relay can be quiet in either direction indefinitely.
+            // Connection/HTTP setup remains bounded; only EOF, actual IO failure or session
+            // cancellation ends the relay, matching r30's duplex forwarding lifetime.
+            int count = await source.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
             if (count == 0) return;
-            await target.WriteAsync(buffer.AsMemory(0, count), idle.Token).ConfigureAwait(false);
+            await target.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
             observer?.Feed(buffer.AsSpan(0, count));
         }
     }

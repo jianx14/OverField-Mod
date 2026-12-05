@@ -2,6 +2,12 @@ using System.Net;
 using System.Net.Http.Headers;
 using BilibiliScreenModule;
 
+if (args.Contains("--cdn-live"))
+{
+    await RedirectChecks.RunLiveAsync(args[Array.IndexOf(args, "--cdn-live") + 1]);
+    return;
+}
+
 if (args.Contains("--progressive-ffmpeg"))
 {
     await ProgressiveChecks.RunAsync(args[Array.IndexOf(args, "--progressive-ffmpeg") + 1]);
@@ -136,6 +142,7 @@ Check(new Uri(local).IsLoopback && !local.Contains("secret"), "local-only URL");
 Check(handler.PlayQuery.Contains("fnval=1") && handler.PlayQuery.Contains("cid=42"), "progressive fallback and selected CID");
 Check(handler.SawDashQuery, "DASH preferred query uses fnval=16 and AVC preference");
 checks += await DashChecks.RunAsync(metadataOnly);
+checks += await RedirectChecks.RunAsync();
 if (metadataOnly)
 {
     foreach (var test in new[] { ("segments", "Multi-segment"), ("dash", "progressive MP4"), ("host", "untrusted"), ("codec", "codec") })

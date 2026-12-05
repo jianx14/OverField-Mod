@@ -18,6 +18,7 @@ public sealed class Entry : ILogic
         if (lifetime != null) return;
         lifetime = new CancellationTokenSource();
         MsgUI.i.RegisterCommand("ofcatalog", OnLocalCommand);
+        MsgUI.i.RegisterCommand("coord", OnCoordinateCommand);
     }
 
     public void OnUnload()
@@ -25,6 +26,7 @@ public sealed class Entry : ILogic
         // The published host only has RegisterCommand. Replace its delegate with a runtime-owned
         // no-op so collectible modules can unload and a later version can reclaim the alias.
         MsgUI.i.RegisterCommand("ofcatalog", TextWriter.Null.WriteLine);
+        MsgUI.i.RegisterCommand("coord", TextWriter.Null.WriteLine);
         lifetime?.Cancel();
         lifetime?.Dispose();
         lifetime = null;
@@ -43,6 +45,20 @@ public sealed class Entry : ILogic
         loading = null;
         try { items = done.GetAwaiter().GetResult(); ListItems(); }
         catch (Exception e) { Log("目录读取失败：" + e.Message); }
+    }
+
+    private void OnCoordinateCommand(string[] parts)
+    {
+        if (lifetime == null) return;
+        string? action = parts.Length == 0 ? "coordinates-toggle" : parts.Length == 1
+            ? parts[0].ToLowerInvariant() switch
+            {
+                "on" => "coordinates-on",
+                "off" => "coordinates-off",
+                _ => null
+            } : null;
+        if (action == null) { Log("用法：coord 切换显示；coord on 开启；coord off 关闭"); return; }
+        InvokeModule("logic_main", action);
     }
 
     private void OnLocalCommand(string[] parts)

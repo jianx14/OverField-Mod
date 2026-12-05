@@ -18,7 +18,7 @@ internal static class Program
         try
         {
             if (args.Contains("--real")) await RealAsync();
-            else { await RegistrationTests.RunAsync(); await DiagnosticAsync(); await NativeBoundsAsync(); await NegativeTlsAsync(); }
+            else { await RegistrationTests.RunAsync(); await MirrorTests.RunAsync(); await DiagnosticAsync(); await NativeBoundsAsync(); await NegativeTlsAsync(); }
             Console.WriteLine("PASS OFSF verification");
             return 0;
         }
@@ -112,12 +112,19 @@ internal static class Program
             using var client = new OFSFClient("https://localhost:1", path, messages.Add);
             await File.WriteAllTextAsync(path, "{\"username\":\"\",\"password\":\"private-fixture-value\"}");
             try { await client.LoginAsync(); throw new Exception("Missing username accepted"); } catch (InvalidOperationException) { }
-            Check(messages.SequenceEqual(new[] { "OF-SF account file requires nonempty username and password." }), "Missing-field diagnostic");
+            Check(messages.SequenceEqual(new[] {
+                "OF-SF account file requires nonempty username and password.",
+                "[Account] stage=account-file-read error=InvalidOperationException hresult=80131509"
+            }), "Missing-field safe message and account stage/type diagnostic");
             // A BOM must not turn a valid account into a JSON error; the endpoint guard should run.
             await File.WriteAllTextAsync(path, "{\"endpoint\":\"https://other.invalid\",\"username\":\"fixture\",\"password\":\"private-fixture-value\"}", new UTF8Encoding(true));
             try { await client.LoginAsync(); throw new Exception("Endpoint mismatch accepted"); } catch (InvalidOperationException) { }
-            Check(messages.Last() == "OF-SF account endpoint does not match OFSFEndpoint in private-server.json.", "Endpoint diagnostic");
-            Check(messages.All(m => !m.Contains("private-fixture-value") && !m.Contains("other.invalid")), "Diagnostic contains account data");
+            Check(messages.Skip(2).SequenceEqual(new[] {
+                "OF-SF account endpoint does not match OFSFEndpoint in private-server.json.",
+                "[Account] stage=account-file-read error=InvalidOperationException hresult=80131509"
+            }), "Endpoint safe message and account stage/type diagnostic");
+            Check(messages.All(m => !m.Contains("private-fixture-value") && !m.Contains("other.invalid") &&
+                !m.Contains("fixture") && !m.Contains(path)), "Diagnostic contains account data");
             using var brokenLogger = new OFSFClient("https://localhost:1", path, _ => throw new Exception("logger error"));
             try { await brokenLogger.LoginAsync(); throw new Exception("Endpoint mismatch accepted"); }
             catch (InvalidOperationException ex) { Check(ex.Message.StartsWith("OF-SF account endpoint"), "Logger changed failure behavior"); }

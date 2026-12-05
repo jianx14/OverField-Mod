@@ -1,0 +1,181 @@
+{
+  "schema": 1,
+  "upstreamCommit": "3dc48e5997c44bbef63ba3518821185dd3bbca75",
+  "build": "2026-10-21-14-05-50",
+  "baseVersion": "2026-11-25-19-54-41",
+  "version": "5018-08-04-01-01-06",
+  "baseManifestSha256": "c5c6219f13c7cbac864e4cb04929979997fbe22e0d137ce5023edc89f52668c5",
+  "baseConfigMd5": "63fd83b3b51cecbc1d604f40f76db609",
+  "configMd5": "3c7e2449c6e6f977ba80673eeebe9a75",
+  "manifestSha256": "8cbf18b8de7c7a23b0f4d40db322696d1ea9e035ac022d0df925076a49f09506",
+  "characters": [
+    102003,
+    102004,
+    103001,
+    202003,
+    202004,
+    302001,
+    402001,
+    403003,
+    403004
+  ],
+  "portraits": [
+    {
+      "source": "role-portrait-cards.bundle",
+      "name": "7f31f5c6bdea7075b2e3a654195ed038.bundle",
+      "size": 2635198,
+      "sha256": "7092b4525c62cbc36878d7643cefef2d4a6f23fa56e6f65d7a7d1669484ac58f"
+    },
+    {
+      "source": "role-portrait-102003.bundle",
+      "name": "ef88c4751300f65db30426c499937b88.bundle",
+      "size": 1628833,
+      "sha256": "90c2ec50123e27066ed4cffa76a88ad1cc4e888344161d84ed7ac0a0404b7a27"
+    },
+    {
+      "source": "role-portrait-102004.bundle",
+      "name": "499b7026b2482c862d00a5ab641d802e.bundle",
+      "size": 737960,
+      "sha256": "20f910e113b74ca467c63336b6f5d201ac0f52a0b5b866005da69749544df6e5"
+    },
+    {
+      "source": "role-portrait-103001.bundle",
+      "name": "b467b8cba05c9efd18dcbca6ab64bd1f.bundle",
+      "size": 2482367,
+      "sha256": "f59473f6bf5d2b4b739d271a62b3b301f502bf0935c9da7982ac35307e0d6c5a"
+    },
+    {
+      "source": "role-portrait-202003.bundle",
+      "name": "b38bc631cddd002a0621e2c1d8063cf0.bundle",
+      "size": 1977137,
+      "sha256": "e0a02165277c0a9251a83fa5d28ed906bf57e18d1a0e9de83c5e5cffc6cb9936"
+    },
+    {
+      "source": "role-portrait-302001.bundle",
+      "name": "1f63efa60110fbd232d3e42ef2b608a3.bundle",
+      "size": 1845979,
+      "sha256": "4900dbd99f9f9d94a5b608678e25dca500b32c6939b5026650c282c6df34b923"
+    },
+    {
+      "source": "role-portrait-402001.bundle",
+      "name": "a534efa983213734bdff9985bd15d892.bundle",
+      "size": 2248026,
+      "sha256": "48503368a3ec3cf71705a95784d56db97a9c2b3bbe0156568677b5718e15b06b"
+    },
+    {
+      "source": "role-portrait-403003.bundle",
+      "name": "63667c6bdac64b9e3f12f199ac8a29f6.bundle",
+      "size": 1624998,
+      "sha256": "c22b1794569a29cb75b72872423b630b08d663e553b3e9fc2f1533ae05020c85"
+    }
+  ],
+  "baseBundleCount": 8936,
+  "bundleCount": 8944,
+  "portraitAssetCount": 42,
+  "sourceFiles": [
+    {
+      "name": "hidden_characters.py",
+      "sha256": "b4f0234d31258713401cb03b1590f5bad34e0b72fe272416ee1015e3c4072b19"
+    },
+    {
+      "name": "hidden_character_assets.py",
+      "sha256": "807cf4bde0c891378bb98ec98b226ca60b0d25beffc3890adea670fe37c8f5e2"
+    },
+    {
+      "name": "plaza_assets.py",
+      "sha256": "599c9b22d92f45382388a84d4231569d572acc961f2e0bab341817e841aa0da1"
+    },
+    {
+      "name": "sprite_manifest.py",
+      "sha256": "8ffddd5de7fab2d2c0a18cd5239c8c2e71df50fa1c24cd9608e6fe621ce27a50"
+    },
+    {
+      "name": "client_build_catalog.py",
+      "sha256": "da735e4572b698c3cb7295efb3b1a0ae083ee59c69d0237f30b0bf9e759d1e59"
+    }
+  ],
+  "files": [
+    {
+      "name": "baseline/63fd83b3b51cecbc1d604f40f76db609.bundle",
+      "sha256": "b75629a75236df8419eb286682b8032726c06e5dc4adf0e39ca3fd5489d67194",
+      "size": 3251530
+    },
+    {
+      "name": "baseline/PackageManifest_DefaultPackage_2026-11-25-19-54-41.bytes",
+      "sha256": "c5c6219f13c7cbac864e4cb04929979997fbe22e0d137ce5023edc89f52668c5",
+      "size": 6592427
+    },
+    {
+      "name": "baseline/PackageManifest_DefaultPackage_2026-11-25-19-54-41.hash",
+      "sha256": "ae4e44b5958bcb7a51230303572ffb98f0c895f9a00d414b058e334ec7ef5732",
+      "size": 32
+    },
+    {
+      "name": "public/1f63efa60110fbd232d3e42ef2b608a3.bundle",
+      "sha256": "4900dbd99f9f9d94a5b608678e25dca500b32c6939b5026650c282c6df34b923",
+      "size": 1845979
+    },
+    {
+      "name": "public/3c7e2449c6e6f977ba80673eeebe9a75.bundle",
+      "sha256": "62f7b5d538f4403ee173be4cd89b64737282b2fe6ff10e8cdbc8ae062a223a8c",
+      "size": 4785997
+    },
+    {
+      "name": "public/499b7026b2482c862d00a5ab641d802e.bundle",
+      "sha256": "20f910e113b74ca467c63336b6f5d201ac0f52a0b5b866005da69749544df6e5",
+      "size": 737960
+    },
+    {
+      "name": "public/63667c6bdac64b9e3f12f199ac8a29f6.bundle",
+      "sha256": "c22b1794569a29cb75b72872423b630b08d663e553b3e9fc2f1533ae05020c85",
+      "size": 1624998
+    },
+    {
+      "name": "public/7f31f5c6bdea7075b2e3a654195ed038.bundle",
+      "sha256": "7092b4525c62cbc36878d7643cefef2d4a6f23fa56e6f65d7a7d1669484ac58f",
+      "size": 2635198
+    },
+    {
+      "name": "public/PackageManifest_DefaultPackage.version",
+      "sha256": "ba6b1efaae915badce52cc29dfd08e1581f29db133cdaaf4f836e51c5884af9e",
+      "size": 19
+    },
+    {
+      "name": "public/PackageManifest_DefaultPackage_5018-08-04-01-01-06.bytes",
+      "sha256": "8cbf18b8de7c7a23b0f4d40db322696d1ea9e035ac022d0df925076a49f09506",
+      "size": 6596894
+    },
+    {
+      "name": "public/PackageManifest_DefaultPackage_5018-08-04-01-01-06.hash",
+      "sha256": "cbcabc23b0d300a0c92dd5bb3abf5355cb683aee3d07387870ab605e9ecf5191",
+      "size": 32
+    },
+    {
+      "name": "public/a534efa983213734bdff9985bd15d892.bundle",
+      "sha256": "48503368a3ec3cf71705a95784d56db97a9c2b3bbe0156568677b5718e15b06b",
+      "size": 2248026
+    },
+    {
+      "name": "public/b38bc631cddd002a0621e2c1d8063cf0.bundle",
+      "sha256": "e0a02165277c0a9251a83fa5d28ed906bf57e18d1a0e9de83c5e5cffc6cb9936",
+      "size": 1977137
+    },
+    {
+      "name": "public/b467b8cba05c9efd18dcbca6ab64bd1f.bundle",
+      "sha256": "f59473f6bf5d2b4b739d271a62b3b301f502bf0935c9da7982ac35307e0d6c5a",
+      "size": 2482367
+    },
+    {
+      "name": "public/ef88c4751300f65db30426c499937b88.bundle",
+      "sha256": "90c2ec50123e27066ed4cffa76a88ad1cc4e888344161d84ed7ac0a0404b7a27",
+      "size": 1628833
+    }
+  ],
+  "verification": {
+    "characterRows": 9,
+    "uiRowsPerGroup": 7,
+    "portraitBundles": 8,
+    "unrelatedCharacterRowsUnchanged": true,
+    "onlyCharacterAndUIApplied": true
+  }
+}

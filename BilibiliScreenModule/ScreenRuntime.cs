@@ -370,10 +370,11 @@ internal sealed partial class ScreenRuntime : IDisposable
                 if (!token.IsCancellationRequested) Enqueue(epoch, () =>
                 { if (videoEpoch == _videoEpoch) { ResetSource(); Notice("完整缓存等待超时，可重试视频"); } });
             }
-            catch
+            catch (Exception ex)
             {
+                string failure = BilibiliSource.FailureSummary(ex);
                 Enqueue(epoch, () =>
-                { if (videoEpoch == _videoEpoch) { ResetSource(); Notice("完整缓存回退失败，可点重试视频"); } });
+                { if (videoEpoch == _videoEpoch) { ResetSource(); Notice("完整缓存回退失败：" + failure + "；可点重试视频"); } });
             }
         });
     }
