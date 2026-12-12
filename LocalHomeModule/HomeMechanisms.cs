@@ -1,4 +1,7 @@
 using System.Text;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using System.Text.Json;
 using mod;
 
@@ -9,16 +12,21 @@ public record MechanismTrigger(string Id,string Name,MechanismPoint Position,flo
 internal sealed partial class HomeRuntime
 {
     private sealed record MechanismConfig(MechanismDefinition[] Nodes,MechanismTrigger[] Triggers,int Version=1);
-    private sealed record MechanismPacket(long Revision,MechanismDefinition[] Nodes,Placement[] Items,Dictionary<string,long> Starts,long Frozen=0);
-    private sealed record MechanismChunk(string Batch,int Index,int Count,string Data);
-    private sealed class ChunkBuffer { internal string Batch=""; internal string?[] Parts=Array.Empty<string?>(); internal DateTime At; }
+    private sealed record MechanismPacket(long Revision,MechanismDefinition[]? Nodes,Placement[]? Items,Dictionary<string,long> Starts,long Frozen=0,long? BaseRevision=null);
+    private sealed record MechanismChunk(string Batch,int Index,int Count,string Data,string? Encoding=null,string? Digest=null);
+    private sealed class ChunkBuffer { internal string Batch=""; internal string?[] Parts=Array.Empty<string?>(); internal DateTime At; internal string? Encoding; internal string? Digest; }
     private MechanismConfig mechanismConfig=new(Array.Empty<MechanismDefinition>(),Array.Empty<MechanismTrigger>());
     private readonly Dictionary<string,long> mechanismStarts=new(), debugStarts=new();
     private readonly Dictionary<string,MechanismPacket> remoteMechanisms=new();
     private readonly Dictionary<string,ChunkBuffer> mechanismChunks=new();
     private readonly HashSet<string> triggerInside=new();
     private long mechanismFrozen,debugFrozen,mechanismRevision;
-    private bool mechanismDebug,mechanismPending;
+    private bool mechanismDebug,mechanismPending,mechanismFullPending=true;
+    private long mechanismBaselineRevision;
+    private readonly Dictionary<string,long> mechanismRecovery=new();
+    private DateTime mechanismRecoveryAt,mechanismProbeAt;
+    private const int MechanismMaxBytes=1500000;
+    private static readonly JsonSerializerOptions MechanismJson=new() {DefaultIgnoreCondition=JsonIgnoreCondition.WhenWritingNull};
     private string mechanismItemsStamp="";
     private DateTime mechanismPublishAt;
     private Task<bool> mechanismSending=Task.FromResult(true);
@@ -111,16 +119,16 @@ internal sealed partial class HomeRuntime
         return targets;
     }
     internal void EndMechanisms()
-    { RequireMechanisms(); if(mechanismDebug) { if(debugFrozen==0) debugFrozen=UtcMs; } else { if(mechanismFrozen==0) mechanismFrozen=UtcMs; MarkMechanisms(); } Say("所有机关已结束，保持当前状态"); }
+    { RequireMechanisms(); if(mechanismDebug) { if(debugFrozen==0) debugFrozen=UtcMs; } else { if(mechanismFrozen==0) mechanismFrozen=UtcMs; MarkMechanismClock(); } Say("所有机关已结束，保持当前状态"); }
     internal void ResetMechanisms()
-    { RequireMechanisms(); ActiveStarts.Clear(); ActiveEventProgress.Clear(); if(mechanismDebug) debugFrozen=0; else { mechanismFrozen=0; MarkMechanisms(); } triggerInside.Clear(); Say("所有机关已恢复启动前"); }
+    { RequireMechanisms(); ActiveStarts.Clear(); ActiveEventProgress.Clear(); if(mechanismDebug) debugFrozen=0; else { mechanismFrozen=0; MarkMechanismClock(); } triggerInside.Clear(); Say("所有机关已恢复启动前"); }
     internal void FireTrigger(string id)
     { RequireMechanisms(); var t=mechanismConfig.Triggers.FirstOrDefault(t=>t.Id==id)??throw new ArgumentException("触发器不存在"); foreach(string target in t.Targets) StartMechanisms(target); }
     private void ClearMechanisms(bool config=false)
     {
         ClearRotationPreview();
         mechanismStarts.Clear(); debugStarts.Clear(); ClearMechanismEvents(); mechanismFrozen=debugFrozen=0; mechanismDebug=false;
-        remoteMechanisms.Clear(); mechanismChunks.Clear(); triggerInside.Clear(); mechanismItemsStamp="";
+        remoteMechanisms.Clear(); mechanismChunks.Clear(); mechanismRecovery.Clear(); mechanismBaselineRevision=0; mechanismFullPending=true; triggerInside.Clear(); mechanismItemsStamp="";
         if(config) mechanismConfig=new(Array.Empty<MechanismDefinition>(),Array.Empty<MechanismTrigger>());
     }
     private void LoadMechanisms()
@@ -141,13 +149,21 @@ internal sealed partial class HomeRuntime
         catch(Exception e) { Say("机关配置读取失败："+e.Message); }
         mechanismItemsStamp=JsonSerializer.Serialize(Items); MarkMechanisms();
     }
-    private void MarkMechanisms() { mechanismRevision=Math.Max(mechanismRevision+1,DateTime.UtcNow.Ticks); mechanismPending=true; }
+    private void MarkMechanisms() => ForceMechanismSnapshot();
+    private void RequestMechanismRecovery(string owner,long revision=0)
+    {
+        if(mechanismRecovery.TryGetValue(owner,out long wanted)) mechanismRecovery[owner]=Math.Max(wanted,revision);
+        else if(mechanismRecovery.Count<16) mechanismRecovery[owner]=revision;
+    }
+    private void ForgetMechanismPeer(string owner) { remoteMechanisms.Remove(owner); mechanismChunks.Remove(owner); mechanismRecovery.Remove(owner); }
+    internal void ForceMechanismSnapshot() { mechanismFullPending=true; MarkMechanismClock(); }
+    private void MarkMechanismClock() { mechanismRevision=Math.Max(mechanismRevision+1,DateTime.UtcNow.Ticks); mechanismPending=true; }
     private Placement[] AnimatedLocal(long now) => RotationPreviewFrame() ?? MechanismEngine.Evaluate(mechanismConfig.Nodes,Items,ActiveStarts,ActiveFrozen>0?ActiveFrozen:now);
     private Placement[] AnimatedRemote(string owner,Placement[] fallback,long now)
     {
         if(!remoteMechanisms.TryGetValue(owner,out var p)) return fallback;
-        if(fallback.Length>0 && !p.Items.SequenceEqual(fallback)) return fallback;
-        return MechanismEngine.Evaluate(p.Nodes,p.Items,p.Starts,p.Frozen>0?p.Frozen:now);
+        if(fallback.Length>0 && !p.Items!.SequenceEqual(fallback)) return fallback;
+        return MechanismEngine.Evaluate(p.Nodes!,p.Items!,p.Starts,p.Frozen>0?p.Frozen:now);
     }
     private void TickMechanisms()
     {
@@ -169,42 +185,103 @@ internal sealed partial class HomeRuntime
                 if(!inside) triggerInside.Remove(t.Id);
             }
         TickMechanismEvents(now);
+        // Missing fragments and unknown clock baselines use the existing peer snapshot
+        // request, with retries independent of local mechanism changes.
+        foreach(var entry in mechanismChunks)
+            if(entry.Value.Parts.Any(p=>p==null) && DateTime.UtcNow-entry.Value.At>TimeSpan.FromSeconds(10)) RequestMechanismRecovery(entry.Key);
+        if(online && mechanismRecovery.Count>0 && DateTime.UtcNow>=mechanismRecoveryAt)
+        { requestPeers=true; MarkDirty(); mechanismRecoveryAt=DateTime.UtcNow.AddSeconds(10); }
         if(!mechanismSending.IsCompleted) return;
-        if(mechanismSending.IsFaulted || mechanismSending.IsCanceled || !mechanismSending.Result) { mechanismPending=true; mechanismSending=Task.FromResult(true); }
-        if(!online || net.Client==null || DateTime.UtcNow<mechanismPublishAt || (!mechanismPending && DateTime.UtcNow<mechanismPublishAt.AddSeconds(10))) return;
-        var packet=new MechanismPacket(mechanismRevision,mechanismConfig.Nodes,Items,new(mechanismStarts),mechanismFrozen);
-        string data=Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(packet)));
-        if(data.Length>2000000) { Say("机关同步配置过大"); mechanismPublishAt=DateTime.UtcNow.AddSeconds(10); return; }
+        if(mechanismSending.IsFaulted || mechanismSending.IsCanceled || !mechanismSending.Result)
+        { mechanismPending=true; mechanismFullPending=true; mechanismSending=Task.FromResult(true); }
+        if(!online || net.Client==null || DateTime.UtcNow<mechanismPublishAt) return;
+        if(!mechanismPending)
+        {
+            if(mechanismBaselineRevision>0 && DateTime.UtcNow>=mechanismProbeAt)
+            {
+                mechanismSending=Publish(new[]{"LHMH1:"+mechanismRevision+":"+mechanismBaselineRevision},net.Client,revision,room);
+                mechanismProbeAt=DateTime.UtcNow.AddSeconds(30);
+            }
+            return;
+        }
+        bool full=mechanismFullPending || mechanismBaselineRevision==0;
+        long baseRevision=full?mechanismRevision:mechanismBaselineRevision;
+        var packet=new MechanismPacket(mechanismRevision,full?mechanismConfig.Nodes:null,full?Items:null,new(mechanismStarts),mechanismFrozen,baseRevision);
+        byte[] raw=JsonSerializer.SerializeToUtf8Bytes(packet,MechanismJson);
+        if(raw.Length>MechanismMaxBytes) { Say("机关同步配置过大"); mechanismPublishAt=DateTime.UtcNow.AddSeconds(10); return; }
+        using var output=new MemoryStream();
+        using(var zip=new DeflateStream(output,CompressionLevel.Fastest,true)) zip.Write(raw,0,raw.Length);
+        byte[] encoded=output.ToArray();
+        string data=Convert.ToBase64String(encoded), digest=Convert.ToHexString(SHA256.HashData(encoded));
         const int size=7000; int count=(data.Length+size-1)/size; string batch=Guid.NewGuid().ToString("N");
-        var frames=Enumerable.Range(0,count).Select(i=>"LHM1:"+JsonSerializer.Serialize(new MechanismChunk(batch,i,count,data.Substring(i*size,Math.Min(size,data.Length-i*size))))).ToArray();
-        mechanismSending=Publish(frames,net.Client,revision,room); mechanismPending=false; mechanismPublishAt=DateTime.UtcNow.AddSeconds(1);
+        var frames=Enumerable.Range(0,count).Select(i=>"LHM1:"+JsonSerializer.Serialize(new MechanismChunk(batch,i,count,data.Substring(i*size,Math.Min(size,data.Length-i*size)),"deflate",digest))).ToArray();
+        // Clear before Publish: an asynchronous mutation marks the next revision dirty.
+        mechanismPending=false; mechanismFullPending=false; mechanismBaselineRevision=baseRevision;
+        mechanismProbeAt=DateTime.UtcNow.AddSeconds(30);
+        mechanismSending=Publish(frames,net.Client,revision,room); mechanismPublishAt=DateTime.UtcNow.AddSeconds(1);
+    }
+    private static byte[] DecodeMechanisms(string data,string? encoding,string? digest)
+    {
+        if(data.Length>2000000) throw new InvalidDataException("Mechanism payload too large");
+        byte[] bytes=Convert.FromBase64String(data);
+        if(encoding==null) { if(bytes.Length>MechanismMaxBytes) throw new InvalidDataException(); return bytes; }
+        if(digest==null || !string.Equals(Convert.ToHexString(SHA256.HashData(bytes)),digest,StringComparison.Ordinal)) throw new InvalidDataException("Mechanism checksum mismatch");
+        if(encoding!="deflate") throw new InvalidDataException("Unknown mechanism encoding");
+        using var input=new MemoryStream(bytes);
+        using var zip=new DeflateStream(input,CompressionMode.Decompress);
+        using var output=new MemoryStream();
+        var buffer=new byte[8192]; int count;
+        while((count=zip.Read(buffer,0,buffer.Length))>0)
+        { if(output.Length+count>MechanismMaxBytes) throw new InvalidDataException("Mechanism expansion too large"); output.Write(buffer,0,count); }
+        return output.ToArray();
     }
     private bool ReceiveMechanisms(string owner,string text)
     {
+        if(text.StartsWith("LHMH1:",StringComparison.Ordinal))
+        {
+            if(text.Length>64) return true;
+            var fields=text.Substring(6).Split(':');
+            if(fields.Length==2 && long.TryParse(fields[0],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out long announced) &&
+                long.TryParse(fields[1],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out long baseline) &&
+                announced>0 && announced<=DateTime.UtcNow.AddDays(1).Ticks && baseline>0 && baseline<=announced &&
+                (!remoteMechanisms.TryGetValue(owner,out var known) || announced>known.Revision)) RequestMechanismRecovery(owner,announced);
+            return true;
+        }
         if(!text.StartsWith("LHM1:",StringComparison.Ordinal)) return false;
         try
         {
             if(text.Length>12000) return true;
             var c=JsonSerializer.Deserialize<MechanismChunk>(text.Substring(5));
-            if(c==null || c.Batch==null || c.Batch.Length!=32 || c.Count<1 || c.Count>286 || c.Index<0 || c.Index>=c.Count || c.Data==null || c.Data.Length>7000) return true;
+            if(c==null || c.Batch==null || c.Batch.Length!=32 || c.Count<1 || c.Count>286 || c.Index<0 || c.Index>=c.Count || c.Data==null || c.Data.Length>7000 || (c.Encoding!=null && (c.Encoding!="deflate" || c.Digest==null || c.Digest.Length!=64))) return true;
             if(!mechanismChunks.TryGetValue(owner,out var b))
             {
                 foreach(var expired in mechanismChunks.Where(p=>DateTime.UtcNow-p.Value.At>TimeSpan.FromSeconds(60)).Select(p=>p.Key).ToArray()) mechanismChunks.Remove(expired);
                 if(mechanismChunks.Count>=16) return true; mechanismChunks[owner]=b=new();
             }
             if(b.Batch==c.Batch && DateTime.UtcNow-b.At>TimeSpan.FromSeconds(30)) return true;
-            if(b.Batch!=c.Batch) { b.Batch=c.Batch; b.Parts=new string?[c.Count]; b.At=DateTime.UtcNow; }
-            if(b.Parts.Length!=c.Count) return true;
+            if(b.Batch!=c.Batch) { b.Batch=c.Batch; b.Parts=new string?[c.Count]; b.At=DateTime.UtcNow; b.Encoding=c.Encoding; b.Digest=c.Digest; }
+            if(b.Parts.Length!=c.Count || b.Encoding!=c.Encoding || b.Digest!=c.Digest) return true;
             if(b.Parts[c.Index]!=null && b.Parts[c.Index]!=c.Data) { b.Batch=""; return true; }
             b.Parts[c.Index]=c.Data; if(b.Parts.Any(p=>p==null)) return true;
-            var p=JsonSerializer.Deserialize<MechanismPacket>(Encoding.UTF8.GetString(Convert.FromBase64String(string.Concat(b.Parts))));
+            var p=JsonSerializer.Deserialize<MechanismPacket>(DecodeMechanisms(string.Concat(b.Parts),b.Encoding,b.Digest));
             if(p==null || p.Revision<=0 || p.Revision>DateTime.UtcNow.AddDays(1).Ticks || p.Starts==null || p.Frozen<0 || p.Frozen>UtcMs+86400000) return true;
             if(remoteMechanisms.TryGetValue(owner,out var old) && p.Revision<=old.Revision) return true;
-            var items=LayoutCodec.Validate(p.Items); var nodes=MechanismEngine.Validate(p.Nodes,items); var ids=nodes.Select(n=>n.Id).ToHashSet();
+            bool full=p.Nodes!=null && p.Items!=null;
+            if((p.Nodes==null)!=(p.Items==null)) return true;
+            if(full && p.BaseRevision!=null && p.BaseRevision!=p.Revision) return true;
+            if(!full)
+            {
+                if(p.BaseRevision==null || p.BaseRevision<=0 || p.BaseRevision>=p.Revision) return true;
+                if(!remoteMechanisms.TryGetValue(owner,out var baseline) || (baseline.BaseRevision??baseline.Revision)!=p.BaseRevision)
+                { RequestMechanismRecovery(owner,p.Revision); return true; }
+                p=p with {Nodes=baseline.Nodes,Items=baseline.Items};
+            }
+            var items=LayoutCodec.Validate(p.Items!); var nodes=MechanismEngine.Validate(p.Nodes!,items); var ids=nodes.Select(n=>n.Id).ToHashSet();
             if(p.Starts.Count>128 || p.Starts.Any(s=>!ids.Contains(s.Key)||s.Value<=0||s.Value>UtcMs+86400000)) return true;
             remoteMechanisms[owner]=p with {Items=items,Nodes=nodes};
+            if(!mechanismRecovery.TryGetValue(owner,out long wanted) || p.Revision>=wanted) mechanismRecovery.Remove(owner);
         }
-        catch(Exception e) when(e is JsonException or ArgumentException or InvalidDataException or FormatException or OverflowException) { /* Discard malformed network state. */ }
+        catch(Exception e) when(e is JsonException or ArgumentException or InvalidDataException or FormatException or OverflowException or IOException) { /* Discard malformed network state. */ }
         return true;
     }
 }

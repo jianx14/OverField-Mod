@@ -20,7 +20,7 @@ internal sealed partial class HomeRuntime
                 timeline[target]=start;
                 progress.Remove(target);
             }
-        if(publish) MarkMechanisms();
+        if(publish) MarkMechanismClock();
     }
 
     private void TickMechanismEvents(long now)

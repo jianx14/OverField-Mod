@@ -37,6 +37,11 @@ internal static class Program
             shutdown.Cancel();
         };
 
+        var build = System.Reflection.Assembly.GetExecutingAssembly()
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion;
+        Log.Info($"Server build: {build}; ARCADE actions: snapshot,create,join,leave,start,fall,beacon");
+
         ChatHub hub = new();
         ChatTcpServer server = new(options, hub);
 

@@ -11,6 +11,14 @@
                          └─ LIST：频道 + 在线成员快照
 ```
 
+## 本地家园订阅转发（LocalHomeModule 1.12.0）
+
+现有`MSG`正文`LHP1:on`/`LHP1:off`分别登记/撤销当前连接在指定频道的家园订阅，必须先加入频道；重复声明幂等，控制消息不广播，回执`delivered=0`。`LH1:`、`LH2:`、`LHM1:`、`LHMH1:`正文只转发同频道已订阅的其他连接，`delivered`为成功入队人数；未订阅发送者返回`home_not_subscribed`。普通聊天和其他玩法转发保持原有规则。
+
+离开频道及断线会删除订阅，重新JOIN不继承，昵称相同的新连接也不继承。OFF应答之后不再将新家园消息加入该连接队列，已经排队/在途的数据无法撤回。客户端先声明开启再请求全量，普通JOIN不再触发全量。服务器与LocalHomeModule 1.12.0需配套更新；旧版无订阅声明，更新服务器后不会接收家园流量。
+
+真实TCP回归：仓库根目录运行`powershell -NoProfile -ExecutionPolicy Bypass -File tools/HomeRelayVerification/run.ps1`。构建服务器不会自动替换正在运行的进程，部署后需要重启服务。
+
 ## BOARD 服务器独立发布
 
 象棋及频道画架使用专用 `BOARD` → `BOARDMSG` 协议，不经过普通聊天 `MSG`。连接需完成 HELLO 且恰好加入一个频道，服务器填写真实 `fromId` / `from`，转发给同频道其他成员。正文最多 24000 UTF-8 字节；速率及出站行长均校验。

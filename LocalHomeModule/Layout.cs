@@ -113,7 +113,32 @@ public static class LayoutCodec
             throw new InvalidDataException("布局数据无效（ID 唯一，坐标及角度有限，缩放须为 0.01 到 100）");
         return values.Select(p => p.Rounded()).ToArray();
     }
-    private static string[] Serialize(IEnumerable<Frame> frames) => frames.Select(f=>Prefix+JsonSerializer.Serialize(f)).ToArray();
+    // Keep LH2's required fields and omit only fields whose defaults old readers understand.
+    internal static string EncodeRequest() => SerializeFrame(new Frame("request",Guid.NewGuid().ToString("N")));
+    private static string[] Serialize(IEnumerable<Frame> frames) => frames.Select(SerializeFrame).ToArray();
+    private static string SerializeFrame(Frame frame)
+    {
+        using var buffer=new MemoryStream();
+        using(var writer=new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject(); writer.WriteString("Kind",frame.Kind); writer.WriteString("Batch",frame.Batch);
+            if(frame.Kind is "begin" or "patch") writer.WriteNumber("Count",frame.Count);
+            if(frame.Base!=null) writer.WriteString("Base",frame.Base);
+            if(frame.Id!=0) writer.WriteNumber("Id",frame.Id);
+            if(frame.Item is {} p)
+            {
+                writer.WritePropertyName("Item"); writer.WriteStartObject();
+                writer.WriteNumber("Id",p.Id); writer.WriteNumber("Item",p.Item);
+                writer.WriteNumber("X",p.X); writer.WriteNumber("Y",p.Y); writer.WriteNumber("Z",p.Z); writer.WriteNumber("Yaw",p.Yaw);
+                if(p.Pitch!=0) writer.WriteNumber("Pitch",p.Pitch);
+                if(p.Roll!=0) writer.WriteNumber("Roll",p.Roll);
+                if(p.Scale!=1) writer.WriteNumber("Scale",p.Scale);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+        }
+        return Prefix+System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+    }
     public static string[] Encode(IEnumerable<Placement> items)
     {
         ArgumentNullException.ThrowIfNull(items);

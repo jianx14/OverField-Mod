@@ -2,15 +2,15 @@
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework><OutputType>Library</OutputType>
     <AssemblyName>ChineseChessModule</AssemblyName><RootNamespace>ChineseChessModule</RootNamespace>
-    <Version>1.0.6</Version><ModuleId>chinese_chess</ModuleId><ModulePriority>110</ModulePriority>
-    <ModuleNotes>中国象棋：放置棋盘即建房、点击加入同频道对弈</ModuleNotes>
+    <Version>1.0.7</Version><ModuleId>chinese_chess</ModuleId><ModulePriority>110</ModulePriority>
+    <ModuleNotes>中国象棋：靠近棋桌使用原生下棋互动加入同频道对弈</ModuleNotes>
     <Platforms>AnyCPU;x64</Platforms><PlatformTarget>x64</PlatformTarget><LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable><ImplicitUsings>disable</ImplicitUsings><EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <GenerateDependencyFile>false</GenerateDependencyFile><ProduceReferenceAssembly>false</ProduceReferenceAssembly>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="*.cs;Core\**\*.cs" />
-    <ProjectReference Include="..\mod\mod.csproj" Private="false" GlobalPropertiesToRemove="Version;AssemblyVersion;FileVersion;InformationalVersion;ModuleId;ModulePriority;ModuleEnabled" />
+    <ProjectReference Include="..\mod\mod.csproj" Private="false" GlobalPropertiesToRemove="Version;AssemblyVersion;FileVersion;InformationalVersion;ModuleId;ModulePriority;ModuleEnabled;ModsDirectory;OutputPath;OutDir" />
     <Reference Include="MelonLoader"><HintPath>..\libs\MelonLoader.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Newtonsoft.Json"><HintPath>..\libs\Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppInterop.Runtime"><HintPath>..\libs\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>

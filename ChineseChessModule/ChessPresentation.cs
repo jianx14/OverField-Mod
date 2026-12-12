@@ -34,10 +34,10 @@ internal sealed class ChessPresentation : IDisposable
     private readonly Dictionary<string, Model> _models = new();
     private readonly List<Material> _materials = new();
     private Material? _wood, _ivory, _ink, _red, _gold;
-    private bool _visible, _cursorSaved, _oldVisible;
+    private bool _visible, _cursorSaved, _oldVisible, _disposed;
     private CursorLockMode _oldLock;
     private float _nextRefresh;
-    private sealed class Model { public GameObject Root = null!, Pieces = null!; public string Stamp = ""; }
+    private sealed class Model { public GameObject Root = null!, Pieces = null!; public string Stamp = ""; public ChessInteraction? Interaction; }
     public ChessPresentation(ChessRuntime game) { _game = game; }
     public void Update()
     {
@@ -46,73 +46,14 @@ internal sealed class ChessPresentation : IDisposable
         if (_visible) { Cursor.visible = true; Cursor.lockState = CursorLockMode.None; }
         if (Time.unscaledTime >= _nextRefresh)
         { _nextRefresh = Time.unscaledTime + .15f; Refresh(); SyncModels(); }
-        bool alt = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
-        if (!_visible && Input.GetMouseButtonDown(0))
-        {
-            // Alt bypasses the game HUD pointer guard, but must hit a chess table.
-            if (alt)
-            {
-                try
-                {
-                    var owner = PickTable(true);
-                    if (owner != null)
-                    {
-                        _game.OpenTable(owner);
-                        _game.PanelRequested = false;
-                        Show(true);
-                    }
-                }
-                catch (Exception e) { MelonLoader.MelonLogger.Warning("[ChineseChess] Alt点击选桌失败：" + e.Message); }
-            }
-            else if (EventSystem.current == null || !EventSystem.current.IsPointerOverGameObject())
-            {
-                var owner = PickTable(false);
-                if (owner != null)
-                {
-                    _game.OpenTable(owner);
-                    _game.PanelRequested = false;
-                    Show(true);
-                }
-            }
-        }
-    }
-    private string? PickTable(bool explicitShortcut)
-    {
-        // This game's rendering camera need not carry Unity's MainCamera tag.
-        var camera = CameraSystem.Instance?.MainCamera;
-        if (camera == null || !camera.isActiveAndEnabled) camera = Camera.main;
-        if (camera == null) return null;
-        var point = Cursor.lockState == CursorLockMode.Locked
-            ? new Vector3(Screen.width * .5f, Screen.height * .5f, 0) : Input.mousePosition;
-        var ray = camera.ScreenPointToRay(point);
-        if (!explicitShortcut)
-        {
-            if (!Physics.Raycast(ray, out RaycastHit hit, 100f, ~0, QueryTriggerInteraction.Ignore) || hit.transform == null) return null;
-            foreach (var pair in _models)
-                if (pair.Value.Root != null && (hit.transform == pair.Value.Root.transform || hit.transform.IsChildOf(pair.Value.Root.transform)))
-                    return pair.Key;
-            return null;
-        }
-        // Test only our tabletop volumes: player/scene colliders, global trigger
-        // settings and delayed physics transform updates cannot swallow Alt+click.
-        string? selected = null;
-        float nearest = 100f;
-        var tabletop = new Bounds(new Vector3(0, .84f, 0), new Vector3(1.64f, .24f, 1.82f));
-        foreach (var pair in _models)
-        {
-            if (pair.Value.Root == null || !pair.Value.Root.activeInHierarchy) continue;
-            var root = pair.Value.Root.transform;
-            var localRay = new Ray(root.InverseTransformPoint(ray.origin), root.InverseTransformDirection(ray.direction));
-            if (tabletop.IntersectRay(localRay, out float distance) && distance >= 0 && distance < nearest)
-            { nearest = distance; selected = pair.Key; }
-        }
-        return selected;
+        foreach (var model in _models.Values) model.Interaction?.Update(!_visible);
     }
     public void Show(bool value)
     {
         if (value && _ui == null) Build();
         if (value && !_cursorSaved) { _oldVisible = Cursor.visible; _oldLock = Cursor.lockState; _cursorSaved = true; }
         _visible = value; if (_ui != null) _ui.SetActive(value);
+        foreach (var model in _models.Values) model.Interaction?.Update(!value && !_disposed);
         if (!value && _cursorSaved) { Cursor.visible = _oldVisible; Cursor.lockState = _oldLock; _cursorSaved = false; }
         Refresh();
     }
@@ -166,7 +107,7 @@ internal sealed class ChessPresentation : IDisposable
         Button(panel, "认输", 280, -200, 125, 40, () => Run(_game.Resign));
         Button(panel, "新局（房主）", 420, -200, 125, 40, () => Run(_game.Reset));
         Button(panel, "关闭 · Esc", 350, -257, 260, 40, () => Show(false));
-        Label(panel, "先点棋子，再点落点 · 绿色为合法落点\n联机前用 net 连接宿主网络，同频道可见棋桌\n隐藏面板后 Alt＋左键点击棋盘加入", -90, -337, 830, 50, 16, new Color(.75f,.78f,.8f));
+        Label(panel, "先点棋子，再点落点 · 绿色为合法落点\n联机前用 net 连接宿主网络，同频道可见棋桌\n靠近棋桌后使用游戏「下棋」互动加入", -90, -337, 830, 50, 16, new Color(.75f,.78f,.8f));
     }
     private void Refresh()
     {
@@ -184,7 +125,7 @@ internal sealed class ChessPresentation : IDisposable
             chess?.Turn == Side.Red ? new Color(.32f,.10f,.10f) : new Color(.16f,.20f,.27f);
         _redPlayer!.text = "红方：" + (table == null ? "—" : string.IsNullOrEmpty(table.Name) ? "棋友" : table.Name);
         _blackPlayer!.text = "黑方：" + (table == null ? "—" : table.Black.Length == 0 ? "等待加入" : string.IsNullOrEmpty(table.BlackName) ? "棋友（名字未同步）" : table.BlackName);
-        _status!.text = table == null ? "放置棋盘即创建房间，点击棋盘加入\n" + _game.Notice : _game.Notice;
+        _status!.text = table == null ? "放置棋盘即创建房间，靠近棋桌互动加入\n" + _game.Notice : _game.Notice;
         int[] targets = chess != null && _game.SelectedIndex >= 0 ? chess.LegalTargets(_game.SelectedIndex) : Array.Empty<int>();
         for (int i = 0; i < 90; i++)
         {
@@ -230,7 +171,7 @@ internal sealed class ChessPresentation : IDisposable
     }
     private void SyncModels()
     {
-        foreach (var key in _models.Keys.Where(k => !_game.Tables.ContainsKey(k)).ToArray()) { Object.Destroy(_models[key].Root); _models.Remove(key); }
+        foreach (var key in _models.Keys.Where(k => !_game.Tables.ContainsKey(k)).ToArray()) { _models[key].Interaction?.Dispose(); Object.Destroy(_models[key].Root); _models.Remove(key); }
         foreach (var pair in _game.Tables)
         {
             var table = pair.Value;
@@ -238,6 +179,8 @@ internal sealed class ChessPresentation : IDisposable
             if (!_models.TryGetValue(pair.Key,out var model))
             {
                 model = new Model { Root = new GameObject("ChineseChess_Table_"+pair.Key) }; Object.DontDestroyOnLoad(model.Root); _models[pair.Key] = model;
+                var owner = pair.Key;
+                model.Interaction = new ChessInteraction(model.Root, () => { if (_visible) return; _game.OpenTable(owner); _game.PanelRequested = false; Show(true); }, message => MelonLoader.MelonLogger.Warning("[ChineseChess] " + message));
                 var root = model.Root.transform;
                 Part(root,"Frame",PrimitiveType.Cube,new Vector3(0,.78f,0),new Vector3(1.64f,.10f,1.82f),_wood!);
                 Part(root,"Board",PrimitiveType.Cube,new Vector3(0,.838f,0),new Vector3(1.52f,.016f,1.70f),_ivory!);
@@ -290,9 +233,10 @@ internal sealed class ChessPresentation : IDisposable
     }
     public void Dispose()
     {
+        _disposed = true;
         Show(false); foreach(var button in _buttons) if(button!=null)button.onClick.RemoveAllListeners(); _buttons.Clear();
         if(_ui!=null)Object.Destroy(_ui); if(_events!=null)Object.Destroy(_events);
-        foreach(var model in _models.Values)if(model.Root!=null)Object.Destroy(model.Root); _models.Clear();
+        foreach(var model in _models.Values) { model.Interaction?.Dispose(); if(model.Root!=null)Object.Destroy(model.Root); } _models.Clear();
         foreach(var mat in _materials)if(mat!=null)Object.Destroy(mat); _materials.Clear();
         if (_ownsFont && _font != null) Object.Destroy(_font); _font = null;
     }

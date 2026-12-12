@@ -68,6 +68,7 @@ internal sealed class WorldScreen : IDisposable
                 _audio.playOnAwake = false; _audio.spatialBlend = 1;
                 _audio.rolloffMode = AudioRolloffMode.Logarithmic;
                 _audio.minDistance = 2; _audio.maxDistance = 30;
+                ApplyAudioSettings(_audio);
                 _player = _root.AddComponent<VideoPlayer>();
                 _player.playOnAwake = false; _player.source = VideoSource.Url;
                 _errorHandler = new Action<VideoPlayer, string>((_, detail) =>
@@ -179,6 +180,7 @@ internal sealed class WorldScreen : IDisposable
             _nextAudio.playOnAwake = false; _nextAudio.spatialBlend = 1;
             _nextAudio.rolloffMode = AudioRolloffMode.Logarithmic;
             _nextAudio.maxDistance = 30;
+            ApplyAudioSettings(_nextAudio);
             _nextPlayer = standby.AddComponent<VideoPlayer>();
             _nextPlayer.playOnAwake = false; _nextPlayer.source = VideoSource.Url;
             _nextPlayer.aspectRatio = VideoAspectRatio.Stretch;
@@ -271,15 +273,28 @@ internal sealed class WorldScreen : IDisposable
         _playingRequested = null; Ended = false;
         if (_texture != null) ClearTexture(_texture);
     }
+    public bool NoDistanceAttenuation { get; private set; }
+    public void SetNoDistanceAttenuation(bool enabled)
+    {
+        NoDistanceAttenuation = enabled;
+        ApplyAudioSettings(_audio);
+        ApplyAudioSettings(_nextAudio);
+    }
     public void SetVolume(float volume)
     {
-        if (_audio == null) return;
-        volume = float.IsFinite(volume) ? Math.Clamp(volume, 0, 2) : .7f;
-        _volume = volume;
-        // Unity source gain stays in its supported 0..1 range. The extra range reduces
-        // this screen's 3D attenuation only; inside minDistance it cannot raise source peaks.
-        _audio.volume = Math.Min(volume, 1);
-        _audio.minDistance = 2 + 2 * Math.Clamp(volume - 1, 0, 1);
+        _volume = float.IsFinite(volume) ? Math.Clamp(volume, 0, 2) : .7f;
+        ApplyAudioSettings(_audio);
+        ApplyAudioSettings(_nextAudio);
+    }
+    private void ApplyAudioSettings(AudioSource? audio)
+    {
+        if (audio == null) return;
+        // 2D playback removes distance attenuation; toggling back restores spatial audio.
+        // Do not change mute: the prepared live decoder must remain silent until handoff.
+        audio.spatialBlend = NoDistanceAttenuation ? 0 : 1;
+        audio.volume = Math.Min(_volume, 1);
+        // Extra slider range only extends the unattenuated radius in spatial mode.
+        audio.minDistance = 2 + 2 * Math.Clamp(_volume - 1, 0, 1);
     }
     public void Dispose()
     {

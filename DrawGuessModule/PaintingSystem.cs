@@ -121,6 +121,7 @@ namespace DrawGuessModule
                 _cursorSaved = true;
             }
             _visible = true;
+            HideEaselInteractions();
             _root!.SetActive(true);
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
@@ -586,7 +587,7 @@ namespace DrawGuessModule
             _hostNickname = Field(panel, "HostNickname", new Vector2(270, 280), new Vector2(190, 42), _defaultHostNickname, 32);
             Button(panel, "连接", new Vector2(475, 280), new Vector2(190, 42), Connect);
             Button(panel, "创建房间", new Vector2(-490, 225), new Vector2(150, 40), () => RoomRequest(false));
-            Button(panel, "Alt＋点击加入", new Vector2(-325, 225), new Vector2(150, 40), () => { _detail = "关闭面板后，按住 Alt 点击房主创建并标有游戏房间的画架加入。"; RefreshLabels(); Hide(); });
+            Button(panel, "靠近画架加入", new Vector2(-325, 225), new Vector2(150, 40), () => { _detail = "关闭面板后，靠近房主的游戏画架，使用游戏互动按钮加入（水平 2.5 米内、高差 2 米内）。"; RefreshLabels(); Hide(); });
             Button(panel, "离开房间", new Vector2(-160, 225), new Vector2(150, 40), () => Dispatch("dg leave"));
             GuessOnly.Add(Button(panel, "开始游戏", new Vector2(5, 225), new Vector2(150, 40), () => Dispatch("dg start")).gameObject);
             GuessOnly.Add(Button(panel, "下一轮", new Vector2(170, 225), new Vector2(150, 40), () => Dispatch("dg next")).gameObject);
@@ -628,7 +629,7 @@ namespace DrawGuessModule
             GuessOnly.Add(_guess.gameObject);
             _answerButton = Button(panel, "提交答案", new Vector2(440, -169), new Vector2(270, 44), Guess);
             GuessOnly.Add(_answerButton.gameObject);
-            _helpText = Label(panel, "Help", "轮到你时使用左侧工具绘画。\n其他玩家在右侧提交答案。\n\nEsc：隐藏面板\nAlt＋点击画架：打开\n放置画架：移到玩家前方\n隐藏后场景画板持续同步。", new Vector2(440, -279), new Vector2(270, 158), 17);
+            _helpText = Label(panel, "Help", "轮到你时使用左侧工具绘画。\n其他玩家在右侧提交答案。\n\nEsc：隐藏面板\n靠近画架：游戏按钮打开\n放置画架：移到玩家前方\n隐藏后场景画板持续同步。", new Vector2(440, -279), new Vector2(270, 158), 17);
             _root.SetActive(false);
             RefreshLabels();
         }

@@ -12,9 +12,10 @@ namespace Logic
         static GameObject light;
         static GameObject ttl;
         static GameObject ttl_main;
+        static GameObject sky;
         static List<UnityEngine.Vector3> ttl_bsPositions;
         static GameObject huajia;
-
+        static GameObject WaterOcean;
         //-------------------------------------------场景/---------------------普通物体/家具店画架
         public static GameObject Get_light()
         {
@@ -54,7 +55,16 @@ namespace Logic
 
             return GameObject.Instantiate(huajia);
         }
-
+        public static GameObject Get_sky()
+        {
+            if (sky == null) sky = GameObject.Find("-------------------------------------------TOD");
+            return sky;
+        }
+        public static GameObject Get_WaterOcean()
+        {
+            if (WaterOcean == null) WaterOcean = GameObject.Find("-------------------------------------------海面/WaterOcean");
+            return WaterOcean;
+        }
     }
     [HarmonyPatch(typeof(SpellSystem), "TryCastActiveSpell")]
     class SpellTool

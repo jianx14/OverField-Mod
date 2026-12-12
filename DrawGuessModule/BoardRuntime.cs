@@ -77,7 +77,7 @@ internal sealed partial class MainLogic
     private void SelectBoard(string owner, string? expectedInstance = null)
     {
         if (!_boards.TryGetValue(owner, out var board) || !ChannelReady) throw new InvalidOperationException("画架已离开当前频道，请等待同步");
-        if (expectedInstance != null && expectedInstance != board.RoomInstance) throw new InvalidOperationException("画架绑定的房间已变化，请重新按住 Alt 点击");
+        if (expectedInstance != null && expectedInstance != board.RoomInstance) throw new InvalidOperationException("画架绑定的房间已变化，请重新靠近并使用游戏互动按钮选择");
         if (board.RoomInstance.Length > 0)
         {
             if (_room?.InstanceId == board.RoomInstance) { PaintingSystem.Show(); return; }
@@ -154,7 +154,7 @@ internal sealed partial class MainLogic
         (o.Tool == "line" || o.Tool == "brush" || o.Tool == "fill" || o.Tool == "clear") && o.X1 >= 0 && o.X1 <= 511 && o.Y1 >= 0 && o.Y1 <= 511 &&
         o.X2 >= 0 && o.X2 <= 511 && o.Y2 >= 0 && o.Y2 <= 511 && o.Size >= 1 && o.Size <= 32 && AuthoritativeGame.Palette.Contains(o.Color);
     private void RenderBoard(ChannelBoard b, List<DrawingOperation> operations, bool reset) =>
-        PaintingSystem.SetChannelBoard(b.Owner, b.Placement, b.Name + (b.RoomInstance.Length > 0 ? " · 游戏画架：" + b.Room + "\nAlt＋点击加入" : " · 仅创建者可画"), operations, reset);
+        PaintingSystem.SetChannelBoard(b.Owner, b.Placement, b.Name + (b.RoomInstance.Length > 0 ? " · 游戏画架：" + b.Room + "\n靠近并互动加入" : " · 仅创建者可画"), operations, reset);
     private void RemoveRemoteBoard(string owner)
     {
         _boards.Remove(owner); PaintingSystem.RemoveChannelBoard(owner);

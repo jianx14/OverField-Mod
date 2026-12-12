@@ -251,7 +251,15 @@ public sealed class OFSFClient : IDisposable
                 selection = Task.Run(() => selectNodes(candidateLinks, diagnostic, lifetime.Token));
             attempt = selection;
         }
-        return LoginFreshAsync(true, attempt);
+        return LoginPublishedAsync(attempt);
+    }
+
+    private async Task<LocalLoginResult> LoginPublishedAsync(Task<OFSFEndpoint> attempt)
+    {
+        // Explicit logins reserve a new ticket too; do not invalidate a bridge's in-flight grant.
+        await bridgeLoginGate.WaitAsync(lifetime.Token).ConfigureAwait(false);
+        try { return await LoginFreshAsync(true, attempt).ConfigureAwait(false); }
+        finally { bridgeLoginGate.Release(); }
     }
 
     private async Task<LocalLoginResult> LoginFreshAsync(bool publish, Task<OFSFEndpoint>? explicitSelection = null)
@@ -485,16 +493,17 @@ public sealed class OFSFClient : IDisposable
     {
         await SelectServerAsync(ct).ConfigureAwait(false);
         var tcp = new TcpClient { NoDelay = true };
-        lock (sync)
-        {
-            ThrowIfDisposed();
-            sockets.TryAdd(tcp, 0);
-        }
         SslStream? tls = null;
         try
         {
+            lock (sync)
+            {
+                ThrowIfDisposed();
+                sockets.TryAdd(tcp, 0);
+            }
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            if (route == "GAME") ConfigureGameKeepAlive(tcp.Client, SafeDiagnostic);
             await tcp.ConnectAsync(endpoint.IdnHost, endpoint.Port, timeout.Token).ConfigureAwait(false);
             // r30: an explicit link pin authenticates the leaf DER certificate, including IP origins.
             // Links without pins retain normal platform trust and hostname validation.
@@ -546,29 +555,8 @@ public sealed class OFSFClient : IDisposable
             using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             using var plain = local.GetStream();
             (uint packetId, string presented) = await ReadLoginFrameAsync(plain, cancelled.Token).ConfigureAwait(false);
-            string fresh;
-            stage = "grant-validation";
-            await bridgeLoginGate.WaitAsync(cancelled.Token).ConfigureAwait(false);
-            try
-            {
-                lock (sync)
-                {
-                    if (clientTicket == null || presented != clientTicket) throw new IOException("OF-SF bridge authentication refused.");
-                    fresh = Environment.TickCount64 < unusedGrantDeadline ? unusedGrant! : null!;
-                    unusedGrant = null; // A grant is never retried after a failed connection.
-                }
-                if (fresh == null)
-                {
-                    stage = "fresh-grant";
-                    fresh = (await LoginFreshAsync(false).ConfigureAwait(false)).GatewayToken;
-                }
-                lock (sync) if (presented != clientTicket) throw new IOException("OF-SF login changed.");
-            }
-            finally { bridgeLoginGate.Release(); }
-            stage = "game-connect";
-            using var remote = await OpenAsync("GAME", cancelled.Token).ConfigureAwait(false);
-            stage = "game-login-write";
-            await remote.WriteAsync(LoginFrame(packetId, fresh), cancelled.Token).ConfigureAwait(false);
+            stage = "game-setup";
+            using var remote = await EstablishGameAsync(plain, packetId, presented, cancelled.Token).ConfigureAwait(false);
             stage = "relay";
             await RelayAsync(plain, remote, cancelled.Token).ConfigureAwait(false);
         }
@@ -584,6 +572,79 @@ public sealed class OFSFClient : IDisposable
             local.Dispose();
             Interlocked.Decrement(ref connections);
         }
+    }
+
+    // Hold the launch gate until the realm has consumed the one-use grant and replied.
+    // A later launch invalidates the previous unconsumed grant, even on another TCP connection.
+    internal async Task<Stream> EstablishGameAsync(Stream plain, uint packetId, string presented, CancellationToken ct,
+        Func<CancellationToken, Task<Stream>>? testConnect = null)
+    {
+        await bridgeLoginGate.WaitAsync(ct).ConfigureAwait(false);
+        Stream? remote = null;
+        string stage = "grant-validation";
+        try
+        {
+            string? fresh;
+            lock (sync)
+            {
+                if (clientTicket == null || presented != clientTicket) throw new IOException("OF-SF bridge authentication refused.");
+                fresh = Environment.TickCount64 < unusedGrantDeadline ? unusedGrant : null;
+                unusedGrant = null; // Never retry a possibly consumed grant.
+            }
+            if (fresh == null)
+            {
+                stage = "fresh-grant";
+                fresh = (await LoginFreshAsync(false).ConfigureAwait(false)).GatewayToken;
+            }
+            lock (sync) if (presented != clientTicket) throw new IOException("OF-SF login changed.");
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
+            setup.CancelAfter(TimeSpan.FromSeconds(12));
+            stage = "game-connect";
+            remote = await (testConnect == null ? OpenAsync("GAME", setup.Token) : testConnect(setup.Token)).ConfigureAwait(false);
+            stage = "game-login-write";
+            await remote.WriteAsync(LoginFrame(packetId, fresh), setup.Token).ConfigureAwait(false);
+            stage = "game-verify-read";
+            byte[] response = await ReadVerifyResponseAsync(remote, packetId, setup.Token).ConfigureAwait(false);
+            stage = "game-verify-forward";
+            // Preserve the exact response, including a failure status. Never manufacture success.
+            await plain.WriteAsync(response, setup.Token).ConfigureAwait(false);
+            var established = remote; remote = null;
+            return established;
+        }
+        catch (Exception ex)
+        {
+            if (!lifetime.IsCancellationRequested)
+                SafeDiagnostic("[Bridge] stage=" + stage + " error=" + ex.GetType().Name);
+            throw;
+        }
+        finally
+        {
+            try { remote?.Dispose(); }
+            finally { bridgeLoginGate.Release(); }
+        }
+    }
+
+    private static async Task<byte[]> ReadVerifyResponseAsync(Stream stream, uint expectedPacket, CancellationToken ct)
+    {
+        var prefix = new byte[2]; await ReadExactAsync(stream, prefix, ct).ConfigureAwait(false);
+        int length = (prefix[0] << 8) | prefix[1];
+        if (length < 1 || length > 128) throw new IOException("Invalid verify response header.");
+        var header = new byte[length]; await ReadExactAsync(stream, header, ct).ConfigureAwait(false);
+        uint packet = 0, message = 0, flag = 0, bodyLength = 0, packs = 0;
+        var seen = new HashSet<uint>();
+        for (int p = 0; p < header.Length;)
+        {
+            uint tag = Varint(header, ref p), field = tag >> 3;
+            if (field < 1 || field > 6 || (tag & 7) != 0 || !seen.Add(field)) throw new IOException("Invalid verify response header.");
+            uint value = Varint(header, ref p);
+            switch (field) { case 1: packet = value; break; case 2: message = value; break; case 3: flag = value; break; case 4: bodyLength = value; break; case 5: packs = value; break; }
+        }
+        if (packet != expectedPacket || message != 1002 || flag != 0 || packs > 1 || bodyLength > 4096) throw new IOException("Unsupported verify response.");
+        var frame = new byte[2 + length + (int)bodyLength];
+        prefix.CopyTo(frame, 0); header.CopyTo(frame, 2);
+        var body = new byte[(int)bodyLength]; await ReadExactAsync(stream, body, ct).ConfigureAwait(false);
+        body.CopyTo(frame, 2 + length);
+        return frame;
     }
 
     // Only the bounded, uncompressed VerifyLoginTokenReq is rewritten. All later frames are opaque.
@@ -681,6 +742,26 @@ public sealed class OFSFClient : IDisposable
         try { diagnostic?.Invoke(text); } catch { }
     }
 
+    // Kernel TCP probes preserve quiet mappings and detect dead peers without inventing game packets.
+    // Platforms may support SO_KEEPALIVE but not every timing option; keep each supported setting.
+    internal static void ConfigureGameKeepAlive(Socket socket, Action<string>? log = null)
+    {
+        Set(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, 1, "enabled");
+        Set(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 30, "idle");
+        Set(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 10, "interval");
+        Set(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 6, "retries");
+        void Set(SocketOptionLevel level, SocketOptionName option, int value, string name)
+        {
+            try { socket.SetSocketOption(level, option, value); }
+            catch (Exception ex) when (ex is SocketException or NotSupportedException or ArgumentException or ObjectDisposedException)
+            {
+                try { log?.Invoke("[Bridge] stage=tcp-keepalive option=" + name + " error=" + ex.GetType().Name +
+                    " hresult=" + ex.HResult.ToString("X8") +
+                    (ex is SocketException se ? " socket=" + se.SocketErrorCode : "")); } catch { }
+            }
+        }
+    }
+
     internal async Task RelayAsync(Stream plain, Stream remote, CancellationToken ct)
     {
         using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -688,39 +769,77 @@ public sealed class OFSFClient : IDisposable
         var downstream = RelayDirectionAsync(remote, plain, "downstream", cancelled.Token, new ScenePacketDiagnostics(diagnostic));
         await Task.WhenAny(upstream, downstream).ConfigureAwait(false);
         cancelled.Cancel();
-        plain.Dispose();
-        remote.Dispose();
+        // A failed close must not strand the peer socket or leave its pump unobserved.
+        Close(plain, "upstream");
+        Close(remote, "downstream");
         await Task.WhenAll(upstream, downstream).ConfigureAwait(false);
+        void Close(Stream stream, string direction)
+        {
+            try { stream.Dispose(); }
+            catch (Exception ex) { RelayCauses(ex, direction, "relay-close"); }
+        }
+    }
+
+    private void RelayCauses(Exception ex, string direction, string stage = "relay-cause")
+    {
+        // Fixed depth bounds malformed exception chains. Never include messages, wire data or identity.
+        for (int depth = 0; ex != null && depth < 4; depth++, ex = ex.InnerException!)
+            SafeDiagnostic("[Bridge] stage=" + stage + " direction=" + direction + " depth=" + depth +
+                " error=" + ex.GetType().Name + " hresult=" + ex.HResult.ToString("X8") +
+                (ex is SocketException socket ? " socket=" + socket.SocketErrorCode : ""));
+    }
+
+    private sealed class RelayProgress
+    {
+        internal readonly long Started = Environment.TickCount64;
+        internal long Bytes, LastForward = -1;
     }
 
     internal async Task RelayDirectionAsync(Stream source, Stream target, string direction, CancellationToken ct, ScenePacketDiagnostics? observer = null)
     {
         // Direction is locally assigned, never derived from the wire or account data.
         if (direction != "upstream" && direction != "downstream") throw new ArgumentException(nameof(direction));
+        var progress = new RelayProgress();
+        string end = "EOF";
+        Exception? failure = null;
         try
         {
-            await PumpAsync(source, target, ct, observer).ConfigureAwait(false);
-            if (!ct.IsCancellationRequested) SafeDiagnostic("[Bridge] stage=relay direction=" + direction + " end=EOF");
+            await PumpCoreAsync(source, target, ct, observer, progress).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            if (!ct.IsCancellationRequested)
-                SafeDiagnostic("[Bridge] stage=relay direction=" + direction + " error=" + ex.GetType().Name);
+            failure = ex;
+            end = ct.IsCancellationRequested ? "cancelled" : "fault";
+            // Peer teardown cancellation is expected. Preserve only the initiating failure chain.
+            if (!ct.IsCancellationRequested) RelayCauses(ex, direction);
             throw;
+        }
+        finally
+        {
+            long now = Environment.TickCount64;
+            SafeDiagnostic("[Bridge] stage=relay-summary direction=" + direction + " end=" + end +
+                " bytes=" + progress.Bytes + " durationMs=" + (now - progress.Started) +
+                " idleMs=" + (progress.LastForward < 0 ? -1 : now - progress.LastForward));
+            // Keep the original EOF/error event text for existing log consumers.
+            if (!ct.IsCancellationRequested)
+                SafeDiagnostic("[Bridge] stage=relay direction=" + direction +
+                    (failure == null ? " end=EOF" : " error=" + failure.GetType().Name));
         }
     }
 
-    internal static async Task PumpAsync(Stream source, Stream target, CancellationToken ct, ScenePacketDiagnostics? observer = null)
+    internal static Task PumpAsync(Stream source, Stream target, CancellationToken ct, ScenePacketDiagnostics? observer = null)
+        => PumpCoreAsync(source, target, ct, observer, null);
+
+    private static async Task PumpCoreAsync(Stream source, Stream target, CancellationToken ct, ScenePacketDiagnostics? observer, RelayProgress? progress)
     {
         var buffer = new byte[65536];
         while (true)
         {
-            // An established GAME relay can be quiet in either direction indefinitely.
-            // Connection/HTTP setup remains bounded; only EOF, actual IO failure or session
-            // cancellation ends the relay, matching r30's duplex forwarding lifetime.
+            // Established GAME relays have no read-idle deadline. Only EOF, IO failure or cancellation ends one.
             int count = await source.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
             if (count == 0) return;
             await target.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
+            if (progress != null) { progress.Bytes += count; progress.LastForward = Environment.TickCount64; }
             observer?.Feed(buffer.AsSpan(0, count));
         }
     }

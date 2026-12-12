@@ -31,6 +31,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OfContractsModule", "..\OfC
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EmojiModule", "..\EmojiModule\EmojiModule.csproj", "{3EE5A617-2A4B-4D18-93D7-2C26F63ECCCF}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ArcadeModule", "..\ArcadeModule\ArcadeModule.csproj", "{972919DF-46DE-C726-8585-08DA2099ED7A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -209,6 +211,18 @@ Global
 		{3EE5A617-2A4B-4D18-93D7-2C26F63ECCCF}.Release|x64.Build.0 = Release|Any CPU
 		{3EE5A617-2A4B-4D18-93D7-2C26F63ECCCF}.Release|x86.ActiveCfg = Release|Any CPU
 		{3EE5A617-2A4B-4D18-93D7-2C26F63ECCCF}.Release|x86.Build.0 = Release|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Debug|x64.Build.0 = Debug|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Debug|x86.Build.0 = Debug|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Release|x64.ActiveCfg = Release|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Release|x64.Build.0 = Release|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Release|x86.ActiveCfg = Release|Any CPU
+		{972919DF-46DE-C726-8585-08DA2099ED7A}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

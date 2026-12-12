@@ -568,6 +568,24 @@ Test("unknown orphan preserves active transaction and its deadline",()=>{
     Check(r.Accept(LayoutCodec.Decode(full[^1]),time.AddSeconds(54))==null && r.NeedsSnapshot);
 });
 
+Test("compact wire fields preserve old-reader defaults and reduce bytes",()=>{
+    var values=Enumerable.Range(1,1000).Select(i=>p with {Id=i}).ToArray();
+    var frames=LayoutCodec.Encode(values);
+    var oldFrames=frames.Select(text=>LayoutCodec.Prefix+JsonSerializer.Serialize(LayoutCodec.Decode(text))).ToArray();
+    int compact=frames.Sum(System.Text.Encoding.UTF8.GetByteCount),previous=oldFrames.Sum(System.Text.Encoding.UTF8.GetByteCount);
+    Check(compact<previous*.8,"Default-field omission should save at least 20% for plain furniture");
+    Check(Deliver(new SnapshotReceiver(),frames)!.SequenceEqual(values));
+    foreach(var text in frames) {
+        var legacy=JsonSerializer.Deserialize<Frame>(text[LayoutCodec.Prefix.Length..])!;
+        Check(legacy==LayoutCodec.Decode(text),"Plain old JSON deserializer must preserve all defaults");
+    }
+    var special=p with {Pitch=12,Roll=-34,Scale=1.25f};
+    Check(Deliver(new SnapshotReceiver(),LayoutCodec.Encode(new[]{special}))!.Single()==special);
+    Check(LayoutCodec.Decode(LayoutCodec.EncodeRequest()) is {Kind:"request"});
+    Check(Deliver(new SnapshotReceiver(),LayoutCodec.Encode(Array.Empty<Placement>())) is {Length:0});
+    Console.WriteLine($"LAYOUT WIRE 1000 plain items: {previous} -> {compact} UTF8 bytes ({100.0*(previous-compact)/previous:F1}% reduction, excludes transport envelope)");
+});
+
 var failures = 0;
 foreach (var (name, run) in tests) {
     try { run(); Console.WriteLine($"PASS {name}"); }

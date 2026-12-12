@@ -9,7 +9,7 @@ namespace LocalHomeModule {
  internal sealed partial class HomeRuntime {
   partial void GuardMechanismEdit();
   partial void CheckMechanismItems(Placement[] items);
-  internal bool Available=true; private bool enabled=true,online=true; private int revision=1; private string room="test";
+  internal bool Available=true; private bool enabled=true,online=true; private bool requestPeers; private void MarkDirty() {} private int revision=1; private string room="test";
   private class Network { internal object? Client=new(); } private Network net=new();
   internal Placement[] Items {get;set;}=new[]{new Placement(1,12,0,0,0,0),new Placement(2,12,1,0,0,0)};
   internal string SavePath=Path.Combine(Path.GetTempPath(),"MechanismRuntimeTests",Guid.NewGuid().ToString("N"),"layout.json");
@@ -21,7 +21,7 @@ namespace LocalHomeModule {
   internal bool ReceiveForTest(string owner,string text)=>ReceiveMechanisms(owner,text);
   internal Dictionary<string,long> Starts=>new(mechanismStarts); internal long Frozen=>mechanismFrozen;
    internal Dictionary<string,long> DebugStarts=>new(debugStarts); internal long DebugFrozen=>debugFrozen;
-  internal MechanismDefinition[] RemoteNodesForTest(string owner)=>remoteMechanisms[owner].Nodes;
+  internal MechanismDefinition[] RemoteNodesForTest(string owner)=>remoteMechanisms[owner].Nodes!;
    internal int RemoteCount=>remoteMechanisms.Count; internal long RemoteRevision(string owner)=>remoteMechanisms[owner].Revision;
   internal Placement[] RemoteForTest(string owner,Placement[]? fallback=null)=>AnimatedRemote(owner,fallback??Array.Empty<Placement>(),UtcMs);
   internal Placement[] LocalForTest()=>AnimatedLocal(UtcMs);
@@ -33,6 +33,14 @@ namespace LocalHomeModule {
    internal int EventCountForTest=>ActiveEventProgress.Count;
     internal long MechanismRevisionForTest=>mechanismRevision;
    internal int ChunkCount=>mechanismChunks.Count;
+   internal void ProbeDueForTest()=>mechanismProbeAt=DateTime.MinValue;
+   internal bool RequestedForTest=>requestPeers;
+   internal void ClearRequestForTest() {requestPeers=false;mechanismRecoveryAt=DateTime.MinValue;}
+   internal void ClockDirtyForTest()=>MarkMechanismClock();
+   internal static JsonElement DecodeForTest(string[] frames) {
+    var chunks=frames.Select(f=>JsonSerializer.Deserialize<MechanismChunk>(f[5..])!).OrderBy(c=>c.Index).ToArray();
+    return JsonSerializer.Deserialize<JsonElement>(DecodeMechanisms(string.Concat(chunks.Select(c=>c.Data)),chunks[0].Encoding,chunks[0].Digest));
+   }
   internal void ChannelResetForTest(){remoteMechanisms.Clear();mechanismChunks.Clear();MarkMechanisms();online=false;}
  }
 }

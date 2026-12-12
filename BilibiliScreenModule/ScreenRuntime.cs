@@ -489,7 +489,7 @@ internal sealed partial class ScreenRuntime : IDisposable
         return match.Success ? int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture) : 1;
     }
     // UI resources are created lazily inside OnGUI; no owned textures to unload.
-    private GUIStyle? _panelTitle, _panelText, _panelMuted, _panelWrap, _panelButton, _panelInput, _panelTag;
+    private GUIStyle? _panelTitle, _panelText, _panelMuted, _panelWrap, _panelButton, _panelInput, _panelTag, _panelToggle;
     private static readonly Color PanelAccent = new(.20f, .84f, .90f, 1);
     private static readonly Color PanelCard = new(.085f, .11f, .15f, 1);
     private static readonly int[] PanelQualities = { 16, 32, 64, 80 };
@@ -504,6 +504,9 @@ internal sealed partial class ScreenRuntime : IDisposable
         _panelTitle.normal.textColor = text;
         _panelText = new GUIStyle(GUI.skin.label) { fontSize = 16, alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip };
         _panelText.normal.textColor = text;
+        _panelToggle = new GUIStyle(GUI.skin.toggle) { fontSize = 16, alignment = TextAnchor.MiddleLeft };
+        _panelToggle.normal.textColor = _panelToggle.hover.textColor = _panelToggle.active.textColor = text;
+        _panelToggle.onNormal.textColor = _panelToggle.onHover.textColor = _panelToggle.onActive.textColor = PanelAccent;
         _panelMuted = new GUIStyle(_panelText) { fontSize = 14 };
         _panelMuted.normal.textColor = muted;
         _panelWrap = new GUIStyle(_panelMuted) { wordWrap = true, alignment = TextAnchor.UpperLeft };
@@ -644,9 +647,11 @@ internal sealed partial class ScreenRuntime : IDisposable
             GUI.Label(new Rect(32, 351, 576, 28), IsLive ? "停看会断开本机直播；继续时回到直播前沿，不支持回看和跳转。" : !Owner ? "访客可查看进度；共享控制由拥有者操作。" : duration <= 0 ? "时长未知：可手输秒数跳转，暂不启用拖动。" : "拖动或点击轨道，松开后同步全频道；缓冲时会生成跳转索引。", _panelMuted!);
 
             PanelFill(new Rect(20, 398, 600, 88), PanelCard);
-            GUI.Label(new Rect(32, 405, 266, 28), _volume <= 1 ? $"本机音量  {Mathf.RoundToInt(_volume * 100)}%" : $"100% + 增强{Mathf.RoundToInt((_volume - 1) * 100)}%", _panelText!);
-            float volume = GUI.HorizontalSlider(new Rect(306, 416, 290, 18), _volume, 0, 2);
+            GUI.Label(new Rect(32, 405, 224, 28), _volume <= 1 ? $"本机音量  {Mathf.RoundToInt(_volume * 100)}%" : _screen.NoDistanceAttenuation ? "本机音量  100%" : $"100% + 增强{Mathf.RoundToInt((_volume - 1) * 100)}%", _panelText!);
+            float volume = GUI.HorizontalSlider(new Rect(266, 416, 172, 18), _volume, 0, 2);
             if (volume != _volume) { _volume = volume; _screen.SetVolume(_volume); }
+            bool noAttenuation = GUI.Toggle(new Rect(454, 405, 154, 28), _screen.NoDistanceAttenuation, "无距离衰减", _panelToggle!);
+            if (noAttenuation != _screen.NoDistanceAttenuation) _screen.SetNoDistanceAttenuation(noAttenuation);
             GUI.Label(new Rect(32, 444, 180, 28), $"本机亮度  {Mathf.RoundToInt(_brightness * 100)}%", _panelText!);
             GUI.enabled = savedEnabled && _screen.BrightnessSupported;
             float brightness = GUI.HorizontalSlider(new Rect(230, 454, 280, 18), _brightness, .25f, 2f);

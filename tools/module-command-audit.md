@@ -30,7 +30,7 @@ ID：[分发清单](../GameMods/Mods/version.json#L39)。聊天入口只接受�
 | local_home | 聊天 | `lh off` | 关闭、清机关和视觉、安排撤回远端布局 | 可在未进家园时调用。[HomeRuntime.cs:291–295](../LocalHomeModule/HomeRuntime.cs#L291) |
 | local_home | 聊天 | `lh add <配置ID>`；`lh add <配置ID> <x> <y> <z> <yaw>`；`lh add <配置ID> <x> <y> <z> <rx> <ry> <rz>` | 新增家具实例；省略坐标用原点位置和旋转 | 本地家园开启；合计3/7/9项；配置ID为 uint，坐标按 InvariantCulture 解析。[HomeRuntime.cs:299–306](../LocalHomeModule/HomeRuntime.cs#L299) |
 | local_home | 聊天 | `lh move <实例ID> <x> <y> <z> <yaw>`；`lh move <实例ID> <x> <y> <z> <rx> <ry> <rz> [scale]` | 更新位置旋转，完整欧拉格式可追加缩放 | 本地家园开启且实例存在；合计7/9/10项。只 yaw 格式保留原 pitch/roll；不能在 yaw 格式直接追加 scale。[HomeRuntime.cs:307–308](../LocalHomeModule/HomeRuntime.cs#L307) |
-| local_home | 聊天 | `lh scale <实例ID> <倍率>` | 设置缩放 | 本地家园开启且实例存在；恰好4项；帮助标注0.01–100，提交布局还会校验。[HomeRuntime.cs:289](../LocalHomeModule/HomeRuntime.cs#L289)、[309–310](../LocalHomeModule/HomeRuntime.cs#L309) |
+| local_home | 聊天 | `lh scale <实例ID> <倍率>` | 设置缩放 | 本地家园开启且实例存在；恰好4项；倍率须有限且0.01–100。[HomeRuntime.cs:309–310](../LocalHomeModule/HomeRuntime.cs#L309)、[Layout.cs:8](../LocalHomeModule/Layout.cs#L8) |
 | local_home | 聊天 | `lh del <实例ID>` | 删除实例 | 本地家园开启；恰好3项且实例存在。[HomeRuntime.cs:311](../LocalHomeModule/HomeRuntime.cs#L311) |
 | local_home | 聊天 | `lh clear yes` | 清空布局 | 本地家园开启；必须恰好3项且 yes 精确匹配。[HomeRuntime.cs:312](../LocalHomeModule/HomeRuntime.cs#L312) |
 | local_home | 聊天 | `lh list` | 输出家具 JSON、件数及远端人数 | 本地家园开启。[HomeRuntime.cs:313](../LocalHomeModule/HomeRuntime.cs#L313) |
@@ -40,7 +40,7 @@ ID：[分发清单](../GameMods/Mods/version.json#L39)。聊天入口只接受�
 | local_home | 聊天 | `lh mechanism trigger <ID>` | 发出机关触发事件 | 本地家园开启；恰好4项。[HomeRuntime.cs:321](../LocalHomeModule/HomeRuntime.cs#L321) |
 | local_home | 聊天 | `lh undo` / `lh redo` | 撤销/重做 | 本地家园开启。[HomeRuntime.cs:325–326](../LocalHomeModule/HomeRuntime.cs#L325) |
 | local_home | 聊天 | `lh save` / `lh reload` | 保存/从磁盘重载布局和机关；重载后安排全量同步 | 本地家园开启；reload 先执行机关编辑保护。[HomeRuntime.cs:327–331](../LocalHomeModule/HomeRuntime.cs#L327) |
-| local_home | 聊天 | `lh sync` | 安排快照同步和请求远端信息 | 本地家园开启；频道未就绪仍允许本地编辑，发送至少间隔3秒。[HomeRuntime.cs:332](../LocalHomeModule/HomeRuntime.cs#L332) |
+| local_home | 聊天 | `lh sync` | 安排快照同步 | 本地家园开启；频道未就绪仍允许本地编辑，发送至少间隔3秒。[HomeRuntime.cs:332](../LocalHomeModule/HomeRuntime.cs#L332) |
 | local_home | 服务动作 | `open` / `close` | 设置面板显示/隐藏 | 模块面板实例存在；显示还受家园场景限制。[Entry.cs:10–15](../LocalHomeModule/Entry.cs#L10) |
 
 `lh help/on/off/list/undo/redo/save/reload/sync` 的 switch 分支没有精确项数限制，因此末尾多余参数通常会被忽略；不能把帮助中的 `add` 等当成脱离 `lh` 的独立聊天命令。
@@ -56,7 +56,7 @@ ID：[分发清单](../GameMods/Mods/version.json#L30)。聊天入口大小写�
 | home_editor | 聊天 | `-end` | Recover 后重新 Enter，重启编辑状态 | 必须完整匹配且编辑就绪；不是仅退出子模式。该入口早于 AutoHomeItem 自身的 -end。[Entry.cs:85–87](../HomeEditorModule/Entry.cs#L85) |
 | home_editor | 聊天 | `-cc` / `-cc part` | 复制全部家具/进入区域复制 | 编辑就绪且子状态 None；只接受1项或精确 part 的2项。[AutoHomeItem.cs:335–344](../HomeEditorModule/AutoHomeItem.cs#L335)、[34–54](../HomeEditorModule/AutoHomeItem.cs#L34) |
 | home_editor | 聊天 | `-set` | 将当前玩家位置设为区域复制固定角 | 编辑就绪且子状态 None；后续参数未校验。[AutoHomeItem.cs:345–347](../HomeEditorModule/AutoHomeItem.cs#L345) |
-| home_editor | 聊天 | `-cp` / `-cp t` | 粘贴复制的家具；t 使用强制粘贴路径，跳过库存不足的部分家具 | 编辑就绪且子状态 None；恰好2项且 t 才启用强制标志，其余形式也走普通粘贴；进入 Pasting。[AutoHomeItem.cs:348–352](../HomeEditorModule/AutoHomeItem.cs#L348)、[238–270](../HomeEditorModule/AutoHomeItem.cs#L238)、[287–295](../HomeEditorModule/AutoHomeItem.cs#L287) |
+| home_editor | 聊天 | `-cp` / `-cp t` | 粘贴复制的家具；t 使用强制粘贴路径，跳过库存不足的部分家具 | 编辑就绪且子状态 None；实际粘贴还要求自己的家园、复制列表非空；恰好2项且 t 才启用强制标志，其余形式也走普通粘贴；进入 Pasting。[AutoHomeItem.cs:348–352](../HomeEditorModule/AutoHomeItem.cs#L348)、[238–270](../HomeEditorModule/AutoHomeItem.cs#L238)、[287–295](../HomeEditorModule/AutoHomeItem.cs#L287) |
 | home_editor | 聊天 | `-sv <文件名>` / `-sv Y <文件名>` | 保存复制的家具/保存高度值 | 编辑就绪且子状态 None；恰好2/3项，Y 大写；自动加 .json，Y 格式文件名前再加 Y。[AutoHomeItem.cs:353–368](../HomeEditorModule/AutoHomeItem.cs#L353) |
 | home_editor | 聊天 | `-rd <文件名>` / `-rd Y <文件名>` | 读取家具列表/高度值 | 同上，需文件可读。[AutoHomeItem.cs:369–386](../HomeEditorModule/AutoHomeItem.cs#L369) |
 | home_editor | 聊天 | `-ck` | 记录存储目录及其中的文件名 | 编辑就绪且子状态 None；后续参数未校验。[AutoHomeItem.cs:387–394](../HomeEditorModule/AutoHomeItem.cs#L387) |
@@ -143,7 +143,7 @@ ID：[分发清单](../GameMods/Mods/version.json#L48)。聊天按所有空白�
 | map_hot_update | 聊天 | `~map status` | 输出地图模块状态 | runtime 就绪。[Entry.cs:30–32](../MapHotUpdateModule/Entry.cs#L30) |
 | map_hot_update | 聊天 | `~map hide` | 隐藏清单匹配的旧场景及非人物NPC | 未在加载，有可读清单，目标场景已加载。[Entry.cs:33–35](../MapHotUpdateModule/Entry.cs#L33)、[MapImportRuntime.cs:360–367](../MapHotUpdateModule/MapImportRuntime.cs#L360) |
 | map_hot_update | 聊天 | `~map inspect` | 输出场景/可见性诊断并写诊断报告 | runtime 就绪。[Entry.cs:36–38](../MapHotUpdateModule/Entry.cs#L36)、[MapImportRuntime.cs:36–87](../MapHotUpdateModule/MapImportRuntime.cs#L36) |
-| map_hot_update | 聊天 | `~map render` | 修正城市渲染层和材质 | 已加载地图，有屏幕渲染相机及可用几何层。[Entry.cs:39–41](../MapHotUpdateModule/Entry.cs#L39)、[MapImportRuntime.cs:90–106](../MapHotUpdateModule/MapImportRuntime.cs#L90) |
+| map_hot_update | 聊天 | `~map render` | 修正城市渲染层和材质 | 目标场景已加载、地图已加载，有屏幕渲染相机及可用几何层。[Entry.cs:39–41](../MapHotUpdateModule/Entry.cs#L39)、[MapImportRuntime.cs:90–106](../MapHotUpdateModule/MapImportRuntime.cs#L90) |
 | map_hot_update | 聊天 | `~map goto` | 移动玩家到地图出生锚点上方1米 | 目标场景已加载、地图已加载、出生锚点及本地玩家存在。[Entry.cs:42–44](../MapHotUpdateModule/Entry.cs#L42)、[MapImportRuntime.cs:125–135](../MapHotUpdateModule/MapImportRuntime.cs#L125) |
 | map_hot_update | 服务动作 | `map-load` | 同 replace，开始地图加载/替换 | 同 ~map replace。[Entry.cs:61–67](../MapHotUpdateModule/Entry.cs#L61) |
 | map_hot_update | 服务动作 | `map-rollback` | 正在加载时清准备状态，否则卸载当前地图并恢复旧地形 | runtime 存在；没有对应 ~map rollback 聊天分支。[Entry.cs:65](../MapHotUpdateModule/Entry.cs#L65)、[MapImportRuntime.cs:222–228](../MapHotUpdateModule/MapImportRuntime.cs#L222) |

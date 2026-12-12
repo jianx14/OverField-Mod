@@ -31,10 +31,22 @@ internal sealed partial class HomeRuntime : IDisposable
     private bool requestPeers, sendingObserved=true, forceSnapshot=true;
     private Placement[] published=Array.Empty<Placement>(), inFlight=Array.Empty<Placement>();
     private string publishedBatch="", inFlightBatch="";
-    private int syncGeneration, inFlightGeneration;
+    private int syncGeneration, inFlightGeneration,subscriptionEpoch;
+    private bool snapshotResponsePending;
+    private DateTime snapshotResponseAt,lastSnapshotResponse;
+    private void QueueSnapshotResponse()
+    {
+        if(snapshotResponsePending) return;
+        snapshotResponsePending=true;
+        // Merge a join and its follow-up request, and let one full broadcast serve all peers.
+        var now=DateTime.UtcNow;
+        snapshotResponseAt=now.AddMilliseconds(500);
+        if(snapshotResponseAt<lastSnapshotResponse.AddSeconds(10)) snapshotResponseAt=lastSnapshotResponse.AddSeconds(10);
+    }
     private void ResetSync()
     {
         syncGeneration++; published=Array.Empty<Placement>(); publishedBatch=""; forceSnapshot=true;
+        snapshotResponsePending=false; snapshotResponseAt=lastSnapshotResponse=default;
     }
     private void MarkDirty(bool editing=false)
     {
@@ -95,7 +107,7 @@ internal sealed partial class HomeRuntime : IDisposable
         }
         if(revision!=net.ChannelRevision || room!=channel || (online && !net.ChannelReady))
         {
-            revision=net.ChannelRevision; room=channel; peers.Clear(); remoteMechanisms.Clear(); mechanismChunks.Clear(); MarkMechanisms(); RemoveRemote(); online=false; ResetSync();
+            revision=net.ChannelRevision; room=channel; peers.Clear(); remoteMechanisms.Clear(); mechanismChunks.Clear(); mechanismRecovery.Clear(); mechanismBaselineRevision=0; ForceMechanismSnapshot(); RemoveRemote(); online=false; ResetSync();
         }
         if(sending.IsCompleted && !sendingObserved)
         {
@@ -104,10 +116,15 @@ internal sealed partial class HomeRuntime : IDisposable
             else if(!sending.Result) { forceSnapshot=true; requestPeers=true; MarkDirty(); }
             else if(inFlightGeneration==syncGeneration) { published=inFlight; publishedBatch=inFlightBatch; }
         }
-        if(enabled && home!=null && net.ChannelReady && !online) { online=true; ResetSync(); requestPeers=true; MarkDirty(); }
+        if(enabled && home!=null && net.ChannelReady && !online) { online=true; subscriptionEpoch++; ResetSync(); requestPeers=true; MarkDirty(); ForceMechanismSnapshot(); }
         originMarker.Update(enabled && home!=null,Origin);
         if(!enabled || home==null) return;
         createBudget=4;
+        if(online && snapshotResponsePending && DateTime.UtcNow>=snapshotResponseAt)
+        {
+            snapshotResponsePending=false; lastSnapshotResponse=DateTime.UtcNow;
+            forceSnapshot=true; MarkDirty(); ForceMechanismSnapshot();
+        }
         TickMechanisms();
         long mechanismNow=UtcMs;
         Reconcile(LocalOwner,AnimatedLocal(mechanismNow));
@@ -151,34 +168,59 @@ internal sealed partial class HomeRuntime : IDisposable
             dirty=false; forceSnapshot=false;
             if(frames.Length==0 && !requestPeers) return;
             inFlight=snapshot; inFlightBatch=frames.Length==0 ? publishedBatch : LayoutCodec.Decode(frames[0])!.Batch; inFlightGeneration=syncGeneration;
-            if(requestPeers) frames=new[]{LayoutCodec.Prefix+JsonSerializer.Serialize(new Frame("request",Guid.NewGuid().ToString("N")))}.Concat(frames).ToArray();
+            if(requestPeers) frames=new[]{LayoutCodec.EncodeRequest()}.Concat(frames).ToArray();
             requestPeers=false; sendingObserved=false;
             sending=Publish(frames,net.Client!,revision,room);
         }
     }
-    private async Task<bool> PublishAfter(Task previous,string[] frames,ChatClient client,int rev,string channel,bool withdrawal=false)
+    private async Task<bool> PublishAfter(Task previous,string[] frames,ChatClient client,int rev,string channel,bool withdrawal=false,int withdrawalEpoch=-1)
     {
-        try { await previous.ConfigureAwait(false); } catch { /* Empty snapshot supersedes a failed transfer. */ }
-        for(int attempt=0; ; attempt++)
+        try
         {
-            try
+            try { await previous.ConfigureAwait(false); } catch { /* Empty snapshot supersedes a failed transfer. */ }
+            for(int attempt=0; ; attempt++)
             {
-                if(await Publish(frames,client,rev,channel,withdrawal).ConfigureAwait(false)) return true;
-                if(!withdrawal || attempt>=2 || rev!=net.ChannelRevision || channel!=net.DesiredChannel || net.Client!=client) return false;
+                try
+                {
+                    if(await Publish(frames,client,rev,channel,withdrawal,withdrawalEpoch).ConfigureAwait(false)) return true;
+                    if(!withdrawal || attempt>=2 || withdrawalEpoch!=subscriptionEpoch || rev!=net.ChannelRevision || channel!=net.DesiredChannel || net.Client!=client) return false;
+                }
+                catch when(withdrawal && attempt<2) { }
+                await Task.Delay(3000).ConfigureAwait(false);
             }
-            catch when(withdrawal && attempt<2) { }
-            await Task.Delay(3000).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Unsubscribe even when withdrawing the visible layout failed. Never close
+            // a newer activation that reused the same connection and channel.
+            if(withdrawal)
+            {
+                await net.ChannelGate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if(withdrawalEpoch==subscriptionEpoch && net.ChannelReady && rev==net.ChannelRevision && net.Client==client && channel==net.DesiredChannel)
+                        await client.SendAsync(channel,"LHP1:off").ConfigureAwait(false);
+                }
+                catch(Exception e) { MelonLogger.Warning("[LocalHome] 退订失败："+e.Message); }
+                finally { net.ChannelGate.Release(); }
+            }
         }
     }
-    private async Task<bool> Publish(string[] frames, ChatClient client,int rev,string channel,bool withdrawal=false)
+    private async Task<bool> Publish(string[] frames, ChatClient client,int rev,string channel,bool withdrawal=false,int withdrawalEpoch=-1)
     {
+        int epoch=withdrawal?withdrawalEpoch:subscriptionEpoch;
         // Borrow the host connection; serialize with its room transitions.
         await net.ChannelGate.WaitAsync().ConfigureAwait(false);
         try
         {
+            bool Current() => !(((disposed || !enabled) && !withdrawal) || !net.ChannelReady || rev!=net.ChannelRevision || net.Client!=client || channel!=net.DesiredChannel || epoch!=subscriptionEpoch);
+            if(!Current()) return false;
+            // Explicit opt-in is channel scoped. Reassert before each batch so reconnects
+            // and a previously closed subscription cannot silently drop the following data.
+            await client.SendAsync(channel,"LHP1:on").ConfigureAwait(false);
             foreach(var frame in frames)
             {
-                if(((disposed || !enabled) && !withdrawal) || !net.ChannelReady || rev!=net.ChannelRevision || net.Client!=client || channel!=net.DesiredChannel) return false;
+                if(!Current()) return false;
                 await client.SendAsync(channel,frame).ConfigureAwait(false);
             }
             return true;
@@ -190,7 +232,7 @@ internal sealed partial class HomeRuntime : IDisposable
         if(!enabled || home==null || !net.ChannelReady || message.Channel!=room || message.From==net.Nick) return;
         if(ReceiveMechanisms(message.From,message.Text)) return;
         var frame=LayoutCodec.Decode(message.Text); if(frame==null) return;
-        if(frame.Kind=="request") { forceSnapshot=true; MarkDirty(); return; }
+        if(frame.Kind=="request") { QueueSnapshotResponse(); return; }
         if(!peers.TryGetValue(message.From,out var peer))
         {
             if(peers.Count>=16)
@@ -205,7 +247,7 @@ internal sealed partial class HomeRuntime : IDisposable
         if(result!=null)
         {
             peer.Items=result;
-            if(result.Length==0) { remoteMechanisms.Remove(message.From); mechanismChunks.Remove(message.From); RemoveOwner(message.From); }
+            if(result.Length==0) { ForgetMechanismPeer(message.From); RemoveOwner(message.From); }
         }
         if(peer.Receiver.NeedsSnapshot && DateTime.UtcNow-peer.RequestedAt>=TimeSpan.FromSeconds(10))
         { peer.RequestedAt=DateTime.UtcNow; requestPeers=true; MarkDirty(); }
@@ -213,8 +255,9 @@ internal sealed partial class HomeRuntime : IDisposable
     private void ChannelEvent(ChannelEventInfo evt)
     {
         if(evt.Channel!=room) return;
-        if(evt.Type=="leave") { peers.Remove(evt.Nick); remoteMechanisms.Remove(evt.Nick); mechanismChunks.Remove(evt.Nick); RemoveOwner(evt.Nick); }
-        else if(evt.Type=="join") { forceSnapshot=true; MarkDirty(); MarkMechanisms(); }
+        if(evt.Type=="leave") { peers.Remove(evt.Nick); ForgetMechanismPeer(evt.Nick); RemoveOwner(evt.Nick); }
+        // Newly enabled home clients explicitly request state after subscribing.
+        // Ordinary channel joins must not cause an expensive home broadcast.
     }
     private void Reconcile(string owner,IEnumerable<Placement> values)
     {
@@ -329,15 +372,15 @@ internal sealed partial class HomeRuntime : IDisposable
                 GuardMechanismEdit(); var before=Items; Load(); ClearVisuals();
                 if(!before.SequenceEqual(Items)) MarkDirty(editing:true);
                 forceSnapshot=true; requestPeers=true; MarkDirty(); break;
-            case "sync": forceSnapshot=true; MarkDirty(); Say(net.ChannelReady?"已安排同步（连续操作合并，发送至少间隔 3 秒）":"网络频道未就绪，本地编辑仍可用"); break;
+            case "sync": forceSnapshot=true; requestPeers=true; ForceMechanismSnapshot(); MarkDirty(); Say(net.ChannelReady?"已安排同步（连续操作合并，发送至少间隔 3 秒）":"网络频道未就绪，本地编辑仍可用"); break;
             default: throw new ArgumentException("命令参数不正确，lh help 查看格式");
         }
     }
     private void Withdraw()
     {
         if(net.Client==null || revision!=net.ChannelRevision || room!=net.DesiredChannel) return;
-        ResetSync();
-        sending=PublishAfter(Task.WhenAll(sending,mechanismSending),LayoutCodec.Encode(Array.Empty<Placement>()),net.Client!,revision,room,withdrawal:true);
+        subscriptionEpoch++; ResetSync();
+        sending=PublishAfter(Task.WhenAll(sending,mechanismSending),LayoutCodec.Encode(Array.Empty<Placement>()),net.Client!,revision,room,withdrawal:true,withdrawalEpoch:subscriptionEpoch);
         sendingObserved=false;
     }
     public void Dispose()

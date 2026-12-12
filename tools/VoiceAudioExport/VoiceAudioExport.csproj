@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssetStudioDir Condition="'$(AssetStudioDir)' == ''">$(MSBuildThisFileDirectory)..\..\libs\AssetStudio</AssetStudioDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Reference Include="AssetStudio"><HintPath>$(AssetStudioDir)/AssetStudio.dll</HintPath></Reference>
+    <Reference Include="AssetStudioUtility"><HintPath>$(AssetStudioDir)/AssetStudioUtility.dll</HintPath></Reference>
+    <Reference Include="AssetStudio.PInvoke"><HintPath>$(AssetStudioDir)/AssetStudio.PInvoke.dll</HintPath></Reference>
+    <Reference Include="K4os.Compression.LZ4"><HintPath>$(AssetStudioDir)/K4os.Compression.LZ4.dll</HintPath></Reference>
+    <Content Include="$(AssetStudioDir)/x64/fmod.dll" Link="x64/fmod.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="ValidateAssetStudioDependencies" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'%(Reference.HintPath)' != '' and !Exists('%(Reference.HintPath)')"
+           Text="Missing AssetStudio dependency: %(Reference.HintPath). Install AssetStudio 0.16.53 in libs/AssetStudio or set -p:AssetStudioDir=PATH to its extracted directory." />
+    <Error Condition="!Exists('$(AssetStudioDir)/x64/fmod.dll')"
+           Text="Missing AssetStudio native dependency: $(AssetStudioDir)/x64/fmod.dll. Preserve the x64 directory in your AssetStudio installation; configure it with -p:AssetStudioDir=PATH." />
+  </Target>
+</Project>

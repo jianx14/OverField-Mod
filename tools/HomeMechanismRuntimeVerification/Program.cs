@@ -23,7 +23,7 @@ static class Program {
  Test("expired incomplete owners do not exhaust lifetime sender slots",()=>{var h=New();for(int i=0;i<16;i++){h.ReceiveForTest("old"+i,Frame(Guid.NewGuid().ToString("N"),0,2,"AA"));h.AgeChunk("old"+i,61);}Send(h,1,"fresh");Check(h.RemoteCount==1,"16 expired owners permanently block fresh owner");});
  Test("remote state takes mechanism packet baseline independent of fallback",()=>{var h=New();Send(h,1);var items=h.RemoteForTest("other");Check(items.Single().X==0,"packet baseline");});
  Test("bound furniture removal is guarded against persisted ID reuse",()=>{var h=New();bool blocked=false;try{h.EditForTest(h.Items.Where(p=>p.Id!=1).ToArray());}catch(InvalidOperationException){blocked=true;}Check(blocked,"bound furniture removal must be guarded");});
- Test("async pending prevents parallel send and failure retries latest state",()=>{var h=New();var pending=new TaskCompletionSource<bool>();h.NextPublish=pending.Task;h.StartMechanisms();h.ReadyPublish();h.TickForTest();int count=h.Published.Count;h.ResetMechanisms();h.ReadyPublish();h.TickForTest();Check(h.Published.Count==count,"concurrent send");pending.SetException(new IOException("fake failure"));h.NextPublish=Task.FromResult(true);h.ReadyPublish();h.TickForTest();Check(h.Published.Count==count+1,"did not retry");var wire=JsonSerializer.Deserialize<JsonElement>(h.Published[^1][0][5..]);var packet=JsonSerializer.Deserialize<JsonElement>(Encoding.UTF8.GetString(Convert.FromBase64String(wire.GetProperty("Data").GetString()!)));Check(!packet.GetProperty("Starts").EnumerateObject().Any(),"retry used stale starts");});
+ Test("async pending prevents parallel send and failure retries latest state",()=>{var h=New();var pending=new TaskCompletionSource<bool>();h.NextPublish=pending.Task;h.StartMechanisms();h.ReadyPublish();h.TickForTest();int count=h.Published.Count;h.ResetMechanisms();h.ReadyPublish();h.TickForTest();Check(h.Published.Count==count,"concurrent send");pending.SetException(new IOException("fake failure"));h.NextPublish=Task.FromResult(true);h.ReadyPublish();h.TickForTest();Check(h.Published.Count==count+1,"did not retry");var packet=HomeRuntime.DecodeForTest(h.Published[^1]);Check(!packet.GetProperty("Starts").EnumerateObject().Any(),"retry used stale starts");});
  Test("parent start includes descendants and unrelated node stays inactive",()=>{var h=New();h.UpsertMechanism(Node("B",2));h.UpsertMechanism(Node("C",1,"A") with{FurnitureIds=Array.Empty<int>()});h.StartMechanisms("A");Check(h.Starts.ContainsKey("A")&&h.Starts.ContainsKey("C")&&!h.Starts.ContainsKey("B"),"subtree start scope");Check(h.Starts["A"]==h.Starts["C"],"subtree not same UTC start");});
  Test("new LH2 baseline takes priority until mechanism packet matches",()=>{var h=New();Send(h,1,starts:new(){["A"]=Now-1000});var fallback=new[]{new Placement(1,12,25,0,0,0)};Check(h.RemoteForTest("other",fallback).Single().X==25,"old packet overrode newer baseline");});
  Test("global skips trigger child subtree but preserves ancestor space transform",()=>{
@@ -75,6 +75,7 @@ static class Program {
   });
   Console.WriteLine($"ALL RESULT {ok} pass, {fail} fail");
   EventChecks.Run(Test,Check);
+   TrafficChecks.Run(Test,Check);
    Console.WriteLine($"EVENTS INCLUDED RESULT {ok} pass, {fail} fail");
    return fail==0?0:1;
  }

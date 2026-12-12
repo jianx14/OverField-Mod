@@ -69,7 +69,7 @@ public sealed class ChessRuntime : IDisposable
     private double _requestAt;
     public readonly Dictionary<string, TableState> Tables = new(StringComparer.Ordinal);
     public string Selected = "";
-    public string Notice = "放置棋盘即创建房间；Alt＋左键点击棋盘加入";
+    public string Notice = "放置棋盘即创建房间；靠近棋桌使用「下棋」互动加入";
     public int SelectedIndex = -1;
     public bool PanelRequested;
     public TableState? Current => Tables.TryGetValue(Selected, out var table) ? table : null;
@@ -80,7 +80,7 @@ public sealed class ChessRuntime : IDisposable
         get
         {
             var table = Current;
-            if (table == null) return ("尚未选择棋桌", "放置棋盘创建房间，或点击棋盘加入", false);
+            if (table == null) return ("尚未选择棋桌", "放置棋盘创建房间，或靠近棋桌互动加入", false);
             var game = table.Game;
             Side? mine = table.Local ? game.Turn : Self.Length == 0 ? null :
                 Self == table.Red ? Side.Red : Self == table.Black ? Side.Black : null;

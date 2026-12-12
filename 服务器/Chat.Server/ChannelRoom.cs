@@ -6,14 +6,60 @@ namespace Chat.Server;
 internal sealed class ChannelRoom(string name)
 {
     private readonly ConcurrentDictionary<long, ClientSession> _members = new();
+    // Membership and home consent share a gate: a stale broadcast snapshot must not
+    // deliver after OFF/LEAVE, or carry consent into a later JOIN of this room.
+    private readonly object _homeGate = new();
+    private readonly HashSet<long> _homeSubscribers = new();
 
     public string Name { get; } = name;
 
     public int Count => _members.Count;
 
-    public bool Add(ClientSession session) => _members.TryAdd(session.Id, session);
+    public bool Add(ClientSession session)
+    {
+        lock (_homeGate)
+        {
+            if (!_members.TryAdd(session.Id, session)) return false;
+            _homeSubscribers.Remove(session.Id);
+            return true;
+        }
+    }
 
-    public bool Remove(ClientSession session) => _members.TryRemove(session.Id, out _);
+    public bool Remove(ClientSession session)
+    {
+        lock (_homeGate)
+        {
+            _homeSubscribers.Remove(session.Id);
+            return _members.TryRemove(session.Id, out _);
+        }
+    }
+
+    public bool TrySetHomeSubscription(ClientSession session, bool enabled)
+    {
+        lock (_homeGate)
+        {
+            if (!_members.ContainsKey(session.Id)) return false;
+            if (enabled) _homeSubscribers.Add(session.Id);
+            else _homeSubscribers.Remove(session.Id);
+            return true;
+        }
+    }
+
+    // Only explicit consent for this membership authorizes sending or receiving.
+    // Keep filtering and enqueue atomic with OFF/LEAVE, including concurrent cleanup.
+    public bool TryBroadcastHome(string line, ClientSession sender, out int delivered)
+    {
+        lock (_homeGate)
+        {
+            delivered = 0;
+            if (!_members.ContainsKey(sender.Id) || !_homeSubscribers.Contains(sender.Id)) return false;
+            foreach (ClientSession member in _members.Values)
+            {
+                if (member.Id != sender.Id && _homeSubscribers.Contains(member.Id) && member.Send(line)) delivered++;
+            }
+            return true;
+        }
+    }
 
     public bool Contains(long sessionId) => _members.ContainsKey(sessionId);
 

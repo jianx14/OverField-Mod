@@ -28,6 +28,7 @@ namespace Logic
         }
         public void update()
         {
+
             // 驱动单例的更新
             ImageViewerManager.Tick();
             WorldImageViewer.Tick();
@@ -144,7 +145,35 @@ namespace Logic
 
                     break;
                 case "light":
-                    if (Obj.Get_light() != null) Obj.Get_light().SetActive(!Obj.Get_light().activeSelf);
+                    if (msg.Length == 1)
+                    {
+                        if (Obj.Get_light() != null) Obj.Get_light().SetActive(!Obj.Get_light().activeSelf);
+
+                    }
+
+                    break;
+                case "sky":
+                    if (msg.Length == 1)
+                    {
+                        if (Obj.Get_sky() != null) Obj.Get_sky().SetActive(!Obj.Get_sky().activeSelf);
+                    }
+                    break;
+                case "oc":
+                    if (msg.Length == 1)
+                    {
+                        var oc = Obj.Get_WaterOcean();
+                        if ( oc!= null)
+                        {
+                            if (oc.transform.localScale.y != 300)
+                            {
+                                oc.transform.localScale = new Vector3(oc.transform.localScale.x, 300, oc.transform.localScale.z);
+                            }
+                            else
+                            {
+                                oc.transform.localScale = new Vector3(oc.transform.localScale.x, 30, oc.transform.localScale.z);
+                            }
+                        }
+                    }
                     break;
                 case "ttlf":
                     if (msg.Length == 1)

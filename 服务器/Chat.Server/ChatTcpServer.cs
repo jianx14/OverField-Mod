@@ -15,6 +15,7 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
 {
     private readonly ConcurrentDictionary<long, ClientSession> _sessions = new();
     private readonly GameRelay _games = new(options);
+    private readonly ArcadeRelay _arcade = new(options, hub);
     private readonly ScreenRelay _screens = new(options, hub);
     private readonly EmojiRelay _emojis = new(options, hub);
     private readonly EmojiPrivateRelay _privateEmojis = new(options, hub);
@@ -24,9 +25,11 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
         IPAddress address = ResolveBindAddress(options.Host);
         TcpListener listener = new(address, options.Port);
         listener.Start();
+        using CancellationTokenSource arcadeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task arcadeTask = _arcade.RunAsync(arcadeCts.Token);
 
         Log.Info($"聊天服务器已启动，监听 {address}:{options.Port}");
-        Log.Info($"构建 {typeof(ChatTcpServer).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}｜支持 SCREEN -> SCREENMSG；BOARD -> BOARDMSG（正文 24000 UTF-8 字节）");
+        Log.Info($"构建 {typeof(ChatTcpServer).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}｜支持 ARCADE -> ARCADE_EVENT；SCREEN -> SCREENMSG；BOARD -> BOARDMSG（正文 24000 UTF-8 字节）");
         Log.Info($"默认频道 #{options.DefaultChannel}｜心跳 {options.HeartbeatSeconds}s｜死连接超时 {options.TimeoutSeconds}s");
         Log.Info($"单次传输上限（一行）{options.MaxLineBytes} 字节｜消息正文上限 {options.MaxTextChars} 字符");
 
@@ -63,6 +66,8 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
         finally
         {
             listener.Stop();
+            arcadeCts.Cancel();
+            await arcadeTask.ConfigureAwait(false);
             await ShutdownAsync().ConfigureAwait(false);
         }
     }
@@ -194,6 +199,9 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
     {
         switch (command)
         {
+            case ArcadeProtocol.Command:
+                return _arcade.Handle(session, payload);
+
             case "EMOJIPRIVATE":
                 return _privateEmojis.Handle(session, payload);
 
@@ -391,6 +399,7 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
 
         // Relay cleanup runs before channel removal, with no chat/hub lock held.
         _games.LeaveChannel(session, room.Name);
+        _arcade.Leave(session, room.Name, "channel_left");
         room.Remove(session);
         _screens.Leave(session, room);
         session.Channels.TryRemove(channel, out _);
@@ -437,6 +446,21 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
             return true;
         }
 
+        // Exact control tokens use the existing MSG envelope and never reach chat.
+        if (text is "LHP1:on" or "LHP1:off")
+        {
+            if (!room.TrySetHomeSubscription(session, text == "LHP1:on"))
+                session.ReplyError(payload, "not_in_channel", $"你不在频道 #{channel} 中，请先 JOIN");
+            else
+                session.ReplyOk(payload, ("channel", room.Name), ("delivered", 0));
+            return true;
+        }
+
+        bool homePayload = text.StartsWith("LH1:", StringComparison.Ordinal) ||
+                           text.StartsWith("LH2:", StringComparison.Ordinal) ||
+                           text.StartsWith("LHM1:", StringComparison.Ordinal) ||
+                           text.StartsWith("LHMH1:", StringComparison.Ordinal);
+
         string line = Wire.Serialize(Wire.CmdMsg, JsonValue.Object(
             ("channel", room.Name),
             ("from", session.Nick),
@@ -457,7 +481,19 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
         }
 
         // 只转发给同频道的其他人，发送者自己拿到的是 OK 回执（delivered = 人数）
-        int delivered = room.Broadcast(line, session.Id);
+        int delivered;
+        if (homePayload)
+        {
+            if (!room.TryBroadcastHome(line, session, out delivered))
+            {
+                session.ReplyError(payload, "home_not_subscribed", "请先在本频道发送 LHP1:on 开启家园");
+                return true;
+            }
+        }
+        else
+        {
+            delivered = room.Broadcast(line, session.Id);
+        }
         session.ReplyOk(payload, ("channel", room.Name), ("delivered", delivered));
 
         Log.Debug($"[#{session.Id}] {session.Nick} -> #{room.Name}（{delivered} 人接收）: {text}");
@@ -628,6 +664,7 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
     {
         session.Complete();
         _games.Disconnect(session, reason);
+        foreach (string channel in session.Channels.Keys.ToArray()) _arcade.Leave(session, channel, "disconnected");
 
         // 1) 退出所有频道并广播离开事件
         foreach (string channel in session.Channels.Keys.ToArray())

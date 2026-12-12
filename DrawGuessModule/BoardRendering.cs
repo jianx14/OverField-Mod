@@ -18,6 +18,7 @@ namespace DrawGuessModule
             public Texture2D? Texture;
             public Il2CppStructArray<Color32>? Upload;
             public GameObject? Model;
+            public EaselInteraction? Interaction;
             public TextMesh? Caption;
             public Material? Material, Frame;
             public bool Dirty = true;
@@ -66,6 +67,7 @@ namespace DrawGuessModule
             if (board.Caption != null) board.Caption.text = board.Label;
             UploadChannelBoard(board);
             if (_sceneEasel != null) _sceneEasel.SetActive(false);
+            _sceneInteraction?.SetEnabled(false);
         }
 
         public static void RemoveChannelBoard(string id)
@@ -95,6 +97,8 @@ namespace DrawGuessModule
 
         private static void EnsureChannelBoard(ChannelBoard board)
         {
+            if (board.Interaction != null && !board.Interaction.IsCurrentScene)
+            { DestroyChannelModel(board); board.RetryAt = 0; }
             if (Time.unscaledTime < board.RetryAt) return;
             if (board.Model != null && (board.UsesGameModel || FindGameEasel() == null)) return;
             board.RetryAt = Time.unscaledTime + 2;
@@ -125,6 +129,9 @@ namespace DrawGuessModule
                 board.Caption.anchor = TextAnchor.MiddleCenter; board.Caption.alignment = TextAlignment.Center;
                 board.Caption.richText = false; board.Caption.color = Color.white;
                 board.Caption.text = board.Label;
+                board.Interaction = new EaselInteraction(board.Model, "画画",
+                    () => Dispatch("dg boardselect " + board.Id), ReportInteractionError);
+                board.Interaction.SetEnabled(!_visible);
             }
             catch (Exception e)
             {
@@ -136,6 +143,7 @@ namespace DrawGuessModule
 
         private static void DestroyChannelModel(ChannelBoard board)
         {
+            board.Interaction?.Dispose(); board.Interaction = null;
             if (board.Model != null) { board.Model.SetActive(false); Object.Destroy(board.Model); }
             if (board.Material != null) Object.Destroy(board.Material);
             if (board.Frame != null) Object.Destroy(board.Frame);

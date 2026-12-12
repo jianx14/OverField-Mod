@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssetStudioDir Condition="'$(AssetStudioDir)' == ''">$(MSBuildThisFileDirectory)..\..\..\libs\AssetStudio</AssetStudioDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Audit.txt" />
+    <Reference Include="AssetStudio"><HintPath>$(AssetStudioDir)/AssetStudio.dll</HintPath></Reference>
+    <Reference Include="K4os.Compression.LZ4"><HintPath>$(AssetStudioDir)/K4os.Compression.LZ4.dll</HintPath></Reference>
+  </ItemGroup>
+  <Target Name="ValidateAssetStudioDependencies" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'%(Reference.HintPath)' != '' and !Exists('%(Reference.HintPath)')"
+           Text="Missing AssetStudio dependency: %(Reference.HintPath). Install AssetStudio 0.16.53 in libs/AssetStudio or set -p:AssetStudioDir=PATH to its extracted directory." />
+  </Target>
+</Project>

@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net6.0</TargetFramework><AssemblyName>LegacyProtocolHost</AssemblyName><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+  <!-- Represents the installed pre-beacon host. Deliberately excludes ArcadeBeacon. -->
+  <ItemGroup><Compile Include="../../../服务器/Chat.Protocol/*.cs" Exclude="../../../服务器/Chat.Protocol/ArcadeBeacon.cs;../../../服务器/Chat.Protocol/LineReader.cs" /></ItemGroup>
+</Project>

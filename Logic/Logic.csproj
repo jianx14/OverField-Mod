@@ -67,6 +67,7 @@
 		</Reference>
 		<Compile Include="..\服务器\Chat.Client\*.cs" Link="Network\Transport\%(Filename)%(Extension)" />
 		<Compile Include="..\服务器\Chat.Protocol\LineReader.cs" Link="Network\Transport\LineReader.cs" />
+		<Compile Include="..\服务器\Chat.Protocol\ArcadeBeacon.cs" Link="Network\Transport\ArcadeBeacon.cs" />
 		<Reference Include="MelonLoader">
 			<HintPath>..\libs\MelonLoader.dll</HintPath>
 			<Private>false</Private>

@@ -104,3 +104,16 @@ verification-output.txt
 /tools/SceneExport/UnityProject/Temp/
 /tools/SceneExport/UnityProject/Logs/
 /tools/SceneExport/UnityProject/UserSettings/
+/tools/SceneExport/UnityProject/Assets/GameResourceCity/
+/tools/SceneExport/UnityProject/Assets/GameResourceCity.meta
+/tools/SceneExport/UnityProject/Assets/ExpandedCity/
+/tools/SceneExport/UnityProject/Assets/ExpandedCity.meta
+
+# Local tool downloads, generated release manifests and inspection output
+/tools/ReferenceCity/blender.zip
+/DrawGuessModule/artifacts/
+/tools/VoiceAudioExport/build-check/
+/tools/ArcadeRoomsVerification/artifacts/
+/tools/InteractionInspection/interaction-signatures.txt
+/tools/InteractionInspection/signatures-utf8.txt
+/tools/InteractionInspection/trigger-utf8.txt

@@ -20,6 +20,9 @@ internal sealed class MemorialRuntime : IDisposable
     private PreparedMemorial? _prepared;
     private AssetBundle? _bundle;
     private GameObject? _instance;
+    private MemorialInteraction? _interaction;
+    private int _actionId;
+    private DateTime _nextActionAttempt;
     private readonly List<Material> _materials = new();
     private bool _disposed;
     private int _sceneHandle = int.MinValue;
@@ -31,7 +34,7 @@ internal sealed class MemorialRuntime : IDisposable
     internal MemorialRuntime(Action<string> report, Func<CancellationToken, Task<PreparedMemorial>> prepare)
     { _report = report; _prepare = prepare; }
 
-    internal string Status => $"state={_phase}, scene={_prepared?.Config.Scene ?? "pending"}, placed={_instance != null}, position={_instance?.transform.position.ToString() ?? "none"}, yaw={_prepared?.Config.Yaw}, renderers={(_instance != null ? _instance.GetComponentsInChildren<Renderer>(true).Length : 0)}, retries={_failures}, next_retry_utc={_nextAttempt:O}, error={_error}";
+    internal string Status => $"state={_phase}, scene={_prepared?.Config.Scene ?? "pending"}, placed={_instance != null}, position={_instance?.transform.position.ToString() ?? "none"}, yaw={_prepared?.Config.Yaw}, renderers={(_instance != null ? _instance.GetComponentsInChildren<Renderer>(true).Length : 0)}, retries={_failures}, next_retry_utc={_nextAttempt:O}, error={_error}, action_id={_actionId}, {_interaction?.Status ?? "interaction_pending"}";
 
     internal void Start() { AssertThread(); Reload(); }
 
@@ -89,8 +92,21 @@ internal sealed class MemorialRuntime : IDisposable
                 CleanupPlacement();
                 _phase = config.Enabled ? "waiting_scene" : "disabled";
             }
-            if (!inScene || _instance != null || DateTime.UtcNow < _nextAttempt) return;
-            Place(scene);
+            if (!inScene) return;
+            if (_instance == null && DateTime.UtcNow >= _nextAttempt) Place(scene);
+            if (_instance != null && _interaction == null && DateTime.UtcNow >= _nextActionAttempt)
+            {
+                _nextActionAttempt = DateTime.UtcNow.AddSeconds(5);
+                try
+                {
+                    _actionId = MemorialAction.Resolve(_report);
+                    if (_actionId > 0)
+                        _interaction = new MemorialInteraction(_instance, () => MemorialAction.Play(_actionId, _report), _report);
+                    else _report("等待游戏动作配置：尚未匹配到跪下捶地");
+                }
+                catch (Exception ex) { _report("祭奠动作准备失败：" + ex.GetBaseException().Message); }
+            }
+            _interaction?.Update();
         }
         catch (Exception ex)
         {
@@ -231,6 +247,10 @@ internal sealed class MemorialRuntime : IDisposable
 
     private void CleanupPlacement()
     {
+        _interaction?.Dispose();
+        _interaction = null;
+        _actionId = 0;
+        _nextActionAttempt = DateTime.MinValue;
         if (_instance != null) { _instance.SetActive(false); UnityEngine.Object.Destroy(_instance); }
         _instance = null;
         foreach (var material in _materials) if (material != null) UnityEngine.Object.Destroy(material);

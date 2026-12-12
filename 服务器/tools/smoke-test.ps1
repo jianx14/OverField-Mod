@@ -162,7 +162,7 @@ try {
         -ScenarioPort $Port `
         -Title '场景 1：默认配置（心跳 1s / 死连接 3s，其余全默认）' `
         -ServerArgs @('--heartbeat', '1', '--timeout', '3', '--verbose') `
-        -Modes @('--smoke', '--smoke-large') `
+        -Modes @('--smoke', '--smoke-large', '--smoke-arcade') `
         -Runners $runners `
         -ServerExe $serverExe `
         -Configuration $Configuration

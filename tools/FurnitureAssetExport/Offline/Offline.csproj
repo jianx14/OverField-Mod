@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssetStudioDir Condition="'$(AssetStudioDir)' == ''">$(MSBuildThisFileDirectory)..\..\..\libs\AssetStudio</AssetStudioDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="AssetStudio"><HintPath>$(AssetStudioDir)/AssetStudio.dll</HintPath></Reference>
+    <Reference Include="AssetStudioUtility"><HintPath>$(AssetStudioDir)/AssetStudioUtility.dll</HintPath></Reference>
+    <Reference Include="AssetStudioFBXWrapper"><HintPath>$(AssetStudioDir)/AssetStudioFBXWrapper.dll</HintPath></Reference>
+    <Reference Include="AssetStudio.PInvoke"><HintPath>$(AssetStudioDir)/AssetStudio.PInvoke.dll</HintPath></Reference>
+    <Reference Include="K4os.Compression.LZ4"><HintPath>$(AssetStudioDir)/K4os.Compression.LZ4.dll</HintPath></Reference>
+    <Content Include="$(AssetStudioDir)/x64/*.dll" Link="x64/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <_RequiredAssetStudioNative Include="$(AssetStudioDir)/x64/AssetStudioFBXNative.dll;$(AssetStudioDir)/x64/Texture2DDecoderNative.dll" />
+  </ItemGroup>
+  <Target Name="ValidateAssetStudioDependencies" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'%(Reference.HintPath)' != '' and !Exists('%(Reference.HintPath)')"
+           Text="Missing AssetStudio dependency: %(Reference.HintPath). Install AssetStudio 0.16.53 in libs/AssetStudio or set -p:AssetStudioDir=PATH to its extracted directory." />
+    <Error Condition="!Exists('%(_RequiredAssetStudioNative.Identity)')"
+           Text="Missing AssetStudio native dependency: %(_RequiredAssetStudioNative.Identity). Preserve the x64 directory in your AssetStudio installation; configure it with -p:AssetStudioDir=PATH." />
+  </Target>
+</Project>

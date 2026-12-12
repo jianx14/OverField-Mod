@@ -10,6 +10,7 @@ namespace DrawGuessModule
     public static partial class PaintingSystem
     {
         private static GameObject? _sceneEasel;
+        private static EaselInteraction? _sceneInteraction;
         private static Material? _boardMaterial, _frameMaterial;
         private static SceneBoardPlacement? _boardPlacement;
         private static bool _boardWanted, _automaticBoard = true;
@@ -42,6 +43,7 @@ namespace DrawGuessModule
         // Legacy/current-panel easel only. Channel boards have independent lifecycle APIs.
         public static void RemoveSceneBoard()
         {
+            _sceneInteraction?.Dispose(); _sceneInteraction = null;
             if (_sceneEasel != null) { _sceneEasel.SetActive(false); Object.Destroy(_sceneEasel); }
             if (_boardMaterial != null) Object.Destroy(_boardMaterial);
             if (_frameMaterial != null) Object.Destroy(_frameMaterial);
@@ -50,7 +52,7 @@ namespace DrawGuessModule
         }
         public static string DescribeSceneBoard()
         {
-            if (ChannelBoards.Count > 0) return "频道画架：" + ChannelBoards.Count + " 架（独立画布；隐藏面板后 Alt＋点击画架选择）";
+            if (ChannelBoards.Count > 0) return "频道画架：" + ChannelBoards.Count + " 架（独立画布；隐藏面板后靠近画架使用游戏互动按钮）";
             if (_sceneEasel == null) return "场景画架：尚未生成（打开面板或 dg board 放置）";
             var p = _sceneEasel.transform.position;
             Color32 sample = _texture != null ? _texture.GetPixel(CanvasSize / 4, CanvasSize / 2) : White;
@@ -80,9 +82,14 @@ namespace DrawGuessModule
         {
             // Runtime channel boards own scene presentation. Legacy placement metadata may
             // still be set/read while its preview is disabled, without spawning a private easel.
+            if (_sceneInteraction != null && !_sceneInteraction.IsCurrentScene)
+            {
+                var placement = _boardPlacement; bool wanted = _boardWanted;
+                RemoveSceneBoard(); _boardPlacement = placement; _boardWanted = wanted;
+            }
             if (!_boardWanted || !_automaticBoard) return;
             if (_boardPlacement == null && _automaticBoard) _boardPlacement = PlacementInFrontOfPlayer();
-            if (ChannelBoards.Count > 0) { if (_sceneEasel != null) _sceneEasel.SetActive(false); return; }
+            if (ChannelBoards.Count > 0) { if (_sceneEasel != null) _sceneEasel.SetActive(false); _sceneInteraction?.SetEnabled(false); return; }
             if (_sceneEasel != null || _boardPlacement == null || Time.unscaledTime < _boardRetryAt) return;
             _boardRetryAt = Time.unscaledTime + 2;
             if (_boardMaterial != null) Object.Destroy(_boardMaterial);
@@ -96,6 +103,8 @@ namespace DrawGuessModule
                 SetBoardTransform(_sceneEasel, _boardPlacement);
                 if (!CreateGameEasel(_sceneEasel)) _frameMaterial = CreateFrame(_sceneEasel, shader);
                 _boardMaterial = CreateBoardQuad(_sceneEasel, shader, _texture!);
+                _sceneInteraction = new EaselInteraction(_sceneEasel, "画画", Show, ReportInteractionError);
+                _sceneInteraction.SetEnabled(!_visible);
                 UploadIfDirty();
             }
             catch (Exception e)
@@ -148,23 +157,25 @@ namespace DrawGuessModule
             part.transform.localPosition = position; part.transform.localScale = scale;
             part.GetComponent<MeshRenderer>().sharedMaterial = material;
         }
+        private static void ReportInteractionError(string message) => MelonLogger.Msg("[DrawGuess] " + message);
+
+        private static void HideEaselInteractions()
+        {
+            _sceneInteraction?.SetEnabled(false);
+            foreach (var board in ChannelBoards.Values) board.Interaction?.SetEnabled(false);
+        }
+
         private static void TickSceneBoard()
         {
             EnsureSceneBoard(); UploadIfDirty();
-            foreach (var board in ChannelBoards.Values) { EnsureChannelBoard(board); UploadChannelBoard(board); }
-            if (_visible || !Input.GetMouseButtonDown(0) ||
-                !(Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt))) return;
-            var camera = Camera.main;
-            if (camera == null) return;
-            if (!Physics.Raycast(camera.ScreenPointToRay(Input.mousePosition), out RaycastHit hit, 100f, ~0, QueryTriggerInteraction.Ignore) || hit.transform == null) return;
-            string? selected = null;
-            foreach (var pair in ChannelBoards)
-                if (pair.Value.Model != null && (hit.transform == pair.Value.Model.transform || hit.transform.IsChildOf(pair.Value.Model.transform)))
-                { selected = pair.Key; break; }
-            // Dispatch outside dictionary iteration: runtime selection may remove/rebuild boards synchronously.
-            if (selected != null) { Dispatch("dg boardselect " + selected); return; }
-            if (ChannelBoards.Count == 0 && _sceneEasel != null &&
-                (hit.transform == _sceneEasel.transform || hit.transform.IsChildOf(_sceneEasel.transform))) Show();
+            _sceneInteraction?.SetEnabled(!_visible && ChannelBoards.Count == 0);
+            _sceneInteraction?.Update();
+            foreach (var board in new System.Collections.Generic.List<ChannelBoard>(ChannelBoards.Values))
+            {
+                EnsureChannelBoard(board); UploadChannelBoard(board);
+                board.Interaction?.SetEnabled(!_visible);
+                board.Interaction?.Update();
+            }
         }
     }
 }

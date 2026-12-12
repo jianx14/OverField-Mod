@@ -15,7 +15,7 @@ public sealed class Entry : ILogic
     private HarmonyLib.Harmony? _harmony;
     internal static Entry? Current { get; private set; }
     public string Name => "MemorialPlacementModule";
-    public string Version => "1.0.2";
+    public string Version => "1.1.1";
     public void OnLoad()
     {
         if (_runtime != null) return;

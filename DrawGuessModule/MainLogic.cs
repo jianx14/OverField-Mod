@@ -154,7 +154,7 @@ internal sealed partial class MainLogic : IDisposable
                 if (_syncing) throw new InvalidOperationException("画布正在同步，请同步完成后保存");
                 Notice("画作已保存：" + PaintingSystem.SaveLocalPainting(p.Length > 2 ? string.Join(" ", p.Skip(2)) : null)); return;
             }
-            if (type == "boardselect" || type == "boardjoin") { if (p.Length < 3 || p.Length > 4) throw new ArgumentException("请按住 Alt 点击场景画架"); SelectBoard(p[2], p.Length == 4 ? p[3] : null); return; }
+            if (type == "boardselect" || type == "boardjoin") { if (p.Length < 3 || p.Length > 4) throw new ArgumentException("请靠近并使用游戏互动按钮选择场景画架"); SelectBoard(p[2], p.Length == 4 ? p[3] : null); return; }
             if (type == "status") { Notice(Describe() + "\n" + PaintingSystem.DescribeSceneBoard()); return; }
             if (type == "board")
             {
@@ -262,9 +262,9 @@ internal sealed partial class MainLogic : IDisposable
         var candidates = _boards.Values.Where(b => b.Room == room && b.RoomInstance.Length > 0 &&
             (expectedHost == null || b.Name == expectedHost) && (expectedOwner == null || b.Owner == expectedOwner) &&
             (expectedInstance == null || b.RoomInstance == expectedInstance)).ToArray();
-        if (!host && candidates.Length > 1) throw new InvalidOperationException("发现多个同名房间画架，请按住 Alt 点击要加入的画架");
+        if (!host && candidates.Length > 1) throw new InvalidOperationException("发现多个同名房间画架，请靠近并使用游戏互动按钮选择要加入的画架");
         ChannelBoard? binding = host ? _ownBoard : candidates.SingleOrDefault();
-        if (binding == null) throw new InvalidOperationException(host ? "请先放置自己创建的画架，再创建游戏房间" : "请按住 Alt 点击房主已绑定游戏房间的画架加入");
+        if (binding == null) throw new InvalidOperationException(host ? "请先放置自己创建的画架，再创建游戏房间" : "请靠近并使用游戏互动按钮选择房主已绑定游戏房间的画架加入");
         string boundOwner = binding.Owner, boundInstance = binding.RoomInstance;
         _busy = true; int generation = _generation;
         _requestedRoom = room;
@@ -310,7 +310,7 @@ internal sealed partial class MainLogic : IDisposable
                     }
                     else Submit(new GameCommand { Type = "sync", SessionId = joined.InstanceId });
                     _boardDirty = true; _lastBoardInfo = -10; TickBoards();
-                    PaintingSystem.Show(); Notice(host ? "房间已绑定自己的游戏画架，其他玩家按住 Alt 点击此画架加入" : "已加入，等待房主同步");
+                    PaintingSystem.Show(); Notice(host ? "房间已绑定自己的游戏画架，其他玩家靠近并使用游戏互动按钮选择此画架加入" : "已加入，等待房主同步");
                 });
             }
             catch (Exception e)

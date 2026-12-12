@@ -4,10 +4,10 @@
     <OutputType>Library</OutputType>
     <AssemblyName>DrawGuessModule</AssemblyName>
     <RootNamespace>DrawGuessModule</RootNamespace>
-    <Version>1.1.3</Version>
+    <Version>1.1.4</Version>
     <ModuleId>draw_guess</ModuleId>
     <ModulePriority>100</ModulePriority>
-    <ModuleNotes>同频道独占画架、点击游戏画架加入、画手出题与本地 PNG 保存</ModuleNotes>
+    <ModuleNotes>同频道独占画架、靠近原生按钮互动、画手出题与本地 PNG 保存</ModuleNotes>
     <Platforms>AnyCPU;x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <LangVersion>latest</LangVersion>
@@ -20,7 +20,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="*.cs;Core\**\*.cs" />
-    <ProjectReference Include="..\mod\mod.csproj" Private="false" GlobalPropertiesToRemove="Version;AssemblyVersion;FileVersion;InformationalVersion;ModuleId;ModulePriority;ModuleEnabled" />
+    <ProjectReference Include="..\mod\mod.csproj" Private="false" GlobalPropertiesToRemove="Version;AssemblyVersion;FileVersion;InformationalVersion;ModuleId;ModulePriority;ModuleEnabled;ModsDirectory;OutputPath;OutDir" />
     <Reference Include="MelonLoader"><HintPath>..\libs\MelonLoader.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Newtonsoft.Json"><HintPath>..\libs\Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Il2CppInterop.Runtime"><HintPath>..\libs\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
