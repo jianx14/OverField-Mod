@@ -7,6 +7,8 @@
   "npc_parent": "-------------------------------------------NPC(Clone)",
   "target_scene": "Home_Day_001_Modify",
   "player_spawn": "Anchors/Cafe_Aya",
+  "spawn_on_load": false,
+  "compatibility_surfaces": false,
   "human_npc_prefabs": ["NPC_绫_咖啡店妹妹", "NPC_梓_咖啡店姐姐", "NPC_雪莉_杂货店", "NPC_理查德_服装店", "NPC_芳汀_引导内勤", "NPC_荧荧_引导助理", "NPC_夕月_饰品店", "NPC_常苔石_海边小摊", "NPC_波特_探索部部长", "NPC_咲", "NPC_孙女", "NPC_光_神秘少女", "NPC_直辉", "NPC_朵拉", "NPC_碧娜托尔纳博士", "NPC_潘恩", "NPC_光", "NPC_格", "NPC_珂", "NPC_莉", "NPC_爱", "NPC_洛", "NPC_寅", "NPC_直辉_Fashion_1002"],
   "blocked_terrain_names": [
     "-------------------------------------------优化",

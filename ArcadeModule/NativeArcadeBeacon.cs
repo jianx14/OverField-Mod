@@ -25,10 +25,11 @@ internal sealed class NativeArcadeBeacon : IDisposable
     readonly NativeArcadeCarryUI _carryUI = new();
     readonly Dictionary<int, (HomeGridEntry entry, bool active, bool renderer)> _gridVisibility = new();
     bool _showingGrid;
+    static int _nativeRecycleCalls;
     OnlineTeamBeacon? _item;
     JObject? _state;
     string _match = "", _self = "", _host = "", _scene = "";
-    bool _own, _placing, _disposed, _diagnostic, _settingButtons, _initializing, _forwardingInteraction, _publishingDisabled;
+    bool _own, _placing, _disposed, _diagnostic, _settingButtons, _initializing, _forwardingInteraction, _publishingDisabled, _removing;
     internal static void Verify(string action, string path)
     {
         var c = _current ?? throw new InvalidOperationException("Beacon bridge not installed");
@@ -74,8 +75,25 @@ internal sealed class NativeArcadeBeacon : IDisposable
                 var match = action.Substring("live-join:".Length);
                 if (!c._remotes.TryGetValue(match, out var remote)) throw new InvalidOperationException("Remote beacon not found: " + match);
                 var buttons = remote._item?.unitButtons?.field_Public_List_1_ButtonProperty_0;
-                if (buttons == null || buttons.Count == 0 || buttons[0].ButtonName != "加入消失方块") throw new InvalidOperationException("Remote native join button missing");
+                if (buttons == null || buttons.Count == 0 || buttons[0].ButtonName != "加入" + remote.GameTitle) throw new InvalidOperationException("Remote native join button missing");
                 buttons[0].CallWhenSucceed.Invoke();
+            }
+            if (action.StartsWith("live-press-join:", StringComparison.Ordinal))
+            {
+                var match = action.Substring("live-press-join:".Length);
+                if (!c._remotes.TryGetValue(match, out var remote) || remote._item == null)
+                    throw new InvalidOperationException("Remote beacon not found: " + match);
+                var unit = TipMsgCore.i.mainplayer.GetComponent<Unit>();
+                if (Vector3.Distance(unit.transform.position, remote._item.transform.position) > 6)
+                    throw new InvalidOperationException("Player is not near the remote beacon");
+                ForwardInteraction(remote._item, unit, true);
+                var grid = UIMainSystem.Instance.ViewAPI.transform.Find("Canvas/Rect/动作列表/StateRoot/Grid");
+                var label = "加入" + remote.GameTitle;
+                var text = grid.GetComponentsInChildren<Il2CppTMPro.TMP_Text>(false)
+                    .First(t => t.text == label && t.transform.parent.parent.Pointer == grid.Pointer);
+                var button = text.transform.parent.Find("按钮").GetComponent<UGUI_ButtonEvent>();
+                var pointer = new UnityEngine.EventSystems.PointerEventData(UnityEngine.EventSystems.EventSystem.current);
+                button.OnPointerDown(pointer); button.OnPointerUp(pointer); button.OnPointerClick(pointer);
             }
             if (action.StartsWith("live-host-", StringComparison.Ordinal))
             {
@@ -109,6 +127,11 @@ internal sealed class NativeArcadeBeacon : IDisposable
             report["carryUI"] = new JObject { ["visible"] = c._carryUI.Visible, ["error"] = c._carryUI.LastError, ["jumpPressed"] = c._carryUI.JumpPressed };
             report["installed"] = true;
             report["exists"] = c._item != null;
+            report["nativeRecycleCalls"] = _nativeRecycleCalls;
+            report["remoteCount"] = c._remotes.Count;
+            report["remotes"] = new JArray(c._remotes.Select(pair => new JObject {
+                ["matchId"] = pair.Key, ["exists"] = pair.Value._item != null,
+                ["pointer"] = pair.Value._item?.Pointer.ToString() }));
             if (c._item != null)
             {
                 report["stat"] = c._item.stat.ToString(); report["picker"] = c._item.picker != null;
@@ -213,6 +236,7 @@ internal sealed class NativeArcadeBeacon : IDisposable
             Patch(typeof(OnlineTeamBeacon), "PickUp", nameof(PickPrefix));
             Patch(typeof(OnlineTeamBeacon), "PutDown", nameof(PutPrefix));
             Patch(typeof(OnlineTeamBeacon), "TakeBack", nameof(BackPrefix));
+            Patch(typeof(OnlineTeamBeacon), "Recycle", nameof(RecyclePrefix));
             Patch(typeof(OnlineTeamSystem), "PutDown", nameof(SystemPutPrefix), Type.EmptyTypes);
             Patch(typeof(OnlineTeamSystem), "TakeBack", nameof(SystemBackPrefix), Type.EmptyTypes);
         }
@@ -233,7 +257,7 @@ internal sealed class NativeArcadeBeacon : IDisposable
         var c = Find(__instance);
         if (c == null) return true;
         // Initialize can call back before unitButtons is ready. Never install native MP delegates.
-        if (!c._initializing)
+        if (!c._initializing && !c._removing && !c._disposed)
             try { c.SetButtons(); } catch (Exception e) { c._notice(e.Message); }
         return false;
     }
@@ -245,7 +269,7 @@ internal sealed class NativeArcadeBeacon : IDisposable
         var root = _current;
         var c = root?._item?.unitButtons?.Pointer == __instance.Pointer ? root :
             root?._remotes.Values.FirstOrDefault(r => r._item?.unitButtons?.Pointer == __instance.Pointer);
-        if (c == null || c._disposed) return;
+        if (c == null || c._disposed || c._removing) return;
         try
         {
             var source = __instance.field_Public_List_1_ButtonProperty_0;
@@ -264,7 +288,7 @@ internal sealed class NativeArcadeBeacon : IDisposable
         // Beacon callbacks include native team semantics; use only the underlying interaction UI.
         var c = Find(item)!;
         var player = TipMsgCore.i?.mainplayer;
-        if (c._initializing || c._forwardingInteraction || player == null || unit == null ||
+        if (c._disposed || c._removing || c._initializing || c._forwardingInteraction || player == null || unit == null ||
             player.GetComponent<Unit>()?.Pointer != unit.Pointer || item.unitButtons == null) return false;
         c._forwardingInteraction = true;
         try
@@ -302,6 +326,12 @@ internal sealed class NativeArcadeBeacon : IDisposable
         if (c._own) c._placing = true;
     }
     static void BackPrefix(OnlineTeamBeacon __instance, ref bool netReq) { if (IsMine(__instance)) netReq = false; }
+    static void RecyclePrefix(OnlineTeamBeacon __instance)
+    {
+        if (Find(__instance) is not { } c) return;
+        _nativeRecycleCalls++;
+        Debug.Log($"[Arcade] Native beacon recycle: match={c._match}, removing={c._removing}, count={_nativeRecycleCalls}");
+    }
     static bool SystemPutPrefix(ref bool __result)
     {
         if (_current?._own != true || _current._item == null) return true;
@@ -319,18 +349,26 @@ internal sealed class NativeArcadeBeacon : IDisposable
     }
     public void Apply(JObject state, string self)
     {
+        if (_disposed || _removing) return;
         if (_diagnostic && (string?)state["matchId"] != "local-probe") return;
         _state = state; _self = self;
         string match = (string?)state["matchId"] ?? "", host = (string?)state["hostId"] ?? "";
         if ((bool?)state["exists"] != true || (string?)state["phase"] != "lobby") { ClearLocal(); return; }
         if (_match != match || _host != host) { ClearLocal(); _match = match; _host = host; }
         _own = host == self;
+        // A directory beacon must be retired before Get/Initialize installs the selected one.
+        // Keep it discoverable by the native guards throughout its teardown.
+        if (!_child && _remotes.TryGetValue(match, out var previous))
+        {
+            previous.Dispose();
+            _remotes.Remove(match);
+        }
         var metadata = state["beacon"] as JObject;
         // Existing local movement wins over delayed snapshots. A freshly loaded/new host must
         // first restore the published placement instead of silently picking the beacon up.
         if (_own && _item != null)
         {
-            _item.SetInfo(DisplayTitle, 0, (state["players"] as JArray)?.Count ?? (int?)state["playerCount"] ?? 1, 16);
+            _item.SetInfo(DisplayTitle, 0, (state["players"] as JArray)?.Count ?? (int?)state["playerCount"] ?? 1, Capacity);
             _item.UpdateTitle();
             return;
         }
@@ -339,7 +377,7 @@ internal sealed class NativeArcadeBeacon : IDisposable
         if ((string?)metadata["scene"] != SceneManager.GetActiveScene().name)
         { RemoveItem(); return; }
         if (_own && OnlineTeamSystem.Instance.ownBeacon != null)
-        { _notice("请先收回原版游戏信标，再恢复消失方块信标。"); return; }
+        { _notice("请先收回原版游戏信标，再恢复" + GameTitle + "信标。"); return; }
         var pos = new Vector3((float)metadata["x"]!, (float)metadata["y"]!, (float)metadata["z"]!);
         float yaw = (float)metadata["yaw"]!;
         if (_item == null)
@@ -351,7 +389,7 @@ internal sealed class NativeArcadeBeacon : IDisposable
             SetButtons();
         }
         _item.transform.SetPositionAndRotation(pos, Quaternion.Euler(0, yaw, 0));
-        _item.SetInfo(DisplayTitle, 0, (state["players"] as JArray)?.Count ?? (int?)state["playerCount"] ?? 1, 16);
+        _item.SetInfo(DisplayTitle, 0, (state["players"] as JArray)?.Count ?? (int?)state["playerCount"] ?? 1, Capacity);
         _item.UpdateTitle();
         if (_own)
         {
@@ -373,15 +411,17 @@ internal sealed class NativeArcadeBeacon : IDisposable
     {
         var player = TipMsgCore.i?.mainplayer;
         if (player == null) return;
-        if (OnlineTeamSystem.Instance.ownBeacon != null) { _notice("请先收回原版游戏信标，再创建消失方块信标。"); return; }
+        if (OnlineTeamSystem.Instance.ownBeacon != null) { _notice("请先收回原版游戏信标，再创建" + GameTitle + "信标。"); return; }
         _scene = SceneManager.GetActiveScene().name;
         _nativeOwner = PlayerSystem.Instance.MainPlayerID;
         _item = OnlineTeamBeacon.Get(OnlineTeamGameType.Casual);
         InitializeItem(player.transform.position, player.transform.eulerAngles.y);
-        _item.SetInfo(DisplayTitle, 1, 1, 16);
+        _item.SetInfo(DisplayTitle, 1, 1, Capacity);
         Pick();
     }
-    string DisplayTitle => ((string?)_state?["hostName"] ?? (_own ? TipMsgCore.i?.mainplayername : null) ?? "房主").Replace("<", "＜").Replace(">", "＞") + "的游戏";
+    string GameTitle => (string?)_state?["gameType"] == "doudizhu" ? "斗地主" : "消失方块";
+    int Capacity => (string?)_state?["gameType"] == "doudizhu" ? 3 : 16;
+    string DisplayTitle => ((string?)_state?["hostName"] ?? (_own ? TipMsgCore.i?.mainplayername : null) ?? "房主").Replace("<", "＜").Replace(">", "＞") + "的" + GameTitle;
     void RecycleOwn() { if (_diagnostic) { Clear(); _diagnostic = false; } else _leave(); }
     void BeginGrid()
     {
@@ -443,10 +483,10 @@ internal sealed class NativeArcadeBeacon : IDisposable
     }
     void SetButtons()
     {
-        if (_settingButtons || _item?.unitButtons == null) return;
+        if (_disposed || _removing || _settingButtons || _item?.unitButtons == null) return;
         bool placedOwner = _own && _item.stat == CarryStat.HasPutDown;
         var existing = _item.unitButtons.field_Public_List_1_ButtonProperty_0;
-        string[] labels = placedOwner ? new[] { "全员集合", "查看", "搬起" } : new[] { _own ? "放下信标" : "加入消失方块" };
+        string[] labels = placedOwner ? new[] { "全员集合", "查看", "搬起" } : new[] { _own ? "放下信标" : "加入" + GameTitle };
         if (_callbacks.Count > 0 && existing != null && existing.Count == labels.Length &&
             labels.Select((label, i) => existing[i].ButtonName == label && !existing[i].isMainButton).All(ok => ok)) return;
         _settingButtons = true;
@@ -466,7 +506,7 @@ internal sealed class NativeArcadeBeacon : IDisposable
         {
             UnityAction callback = (UnityAction)(() =>
             {
-                if (_disposed || _item == null || _item.Pointer != item.Pointer || _match != match || _host != host || _own != own || _item.stat != stat) return;
+                if (_disposed || _removing || _item == null || _item.Pointer != item.Pointer || _match != match || _host != host || _own != own || _item.stat != stat) return;
                 try { action(); } catch (Exception ex) { _notice(ex.Message); }
             });
             roots.Add(callback);
@@ -482,7 +522,7 @@ internal sealed class NativeArcadeBeacon : IDisposable
             Add("搬起", Pick);
         }
         else if (_own) Add("放下信标", () => Put());
-        else Add("加入消失方块", () => { if (_diagnostic) _notice("本地检查：加入交互已触发"); else _join(_match); });
+        else Add("加入" + GameTitle, () => { if (_diagnostic) _notice("本地检查：加入交互已触发"); else _join(_match); });
         buttons.field_Public_List_1_ButtonProperty_0 = list;
         _callbacks.AddRange(roots); // Retain delegates referenced by an already-open interaction panel.
         buttons.UpdateButtons();
@@ -528,6 +568,10 @@ internal sealed class NativeArcadeBeacon : IDisposable
     }
     void RemoveItem()
     {
+        if (_removing) return;
+        _removing = true;
+        try
+        {
         EndCarry();
         if (_item == null) return;
         var item = _item;
@@ -535,6 +579,12 @@ internal sealed class NativeArcadeBeacon : IDisposable
         var buttons = item.unitButtons;
         if (buttons != null)
         {
+            try
+            {
+                if (buttons.buttonsData != null)
+                    UIMainManager.CloseInteractionButtons(buttons.buttonsData.KeyID);
+            }
+            catch (Exception e) { _notice(e.Message); }
             var unit = buttons.interactionUnit ?? TipMsgCore.i?.mainplayer?.GetComponent<Unit>();
             var collider = unit?.GetComponent<Collider>() ?? unit?.GetComponentInChildren<Collider>();
             try { if (collider != null) buttons.OnExit(collider); }
@@ -546,8 +596,11 @@ internal sealed class NativeArcadeBeacon : IDisposable
             native.beacons.Remove(_nativeOwner);
         if (native.ownBeacon?.Pointer == item.Pointer)
             native._ownBeacon_k__BackingField = null;
-        item.TakeBack(false); item.Recycle(); _item = null; _callbacks.Clear();
-
+        // Native TakeBack(false) already calls Recycle. A second Recycle returns
+        // the same object to its pool twice and may corrupt a subsequently rented beacon.
+        item.TakeBack(false); _item = null; _callbacks.Clear();
+        }
+        finally { _removing = false; }
     }
     public void ApplyRooms(JArray rooms, string self)
     {

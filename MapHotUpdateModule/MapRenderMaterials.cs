@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -8,6 +9,9 @@ namespace MapHotUpdateModule;
 
 internal sealed class MapRenderMaterials : IDisposable
 {
+    private const string LitShaderName = "Universal Render Pipeline/Lit";
+    private const string SurfaceName = "Map Hot Update/Terrace Surface";
+    private static Shader? _compatibilityShader;
     private readonly Dictionary<Material, Material> _replacements = new();
     private readonly HashSet<Material> _owned = new();
 
@@ -20,12 +24,32 @@ internal sealed class MapRenderMaterials : IDisposable
         }
     }
 
-    public void Repair(GameObject root)
+    private static Shader GetCompatibilityShader()
+    {
+        if (_compatibilityShader != null) return _compatibilityShader;
+        using var resource = typeof(MapRenderMaterials).Assembly.GetManifestResourceStream("terrace_harbor_surface")
+            ?? throw new InvalidOperationException("模块缺少樱花港兼容材质包");
+        using var buffer = new MemoryStream();
+        resource.CopyTo(buffer);
+        var bundle = AssetBundle.LoadFromMemory(buffer.ToArray());
+        if (bundle == null) throw new InvalidOperationException("无法加载樱花港兼容材质包");
+        try
+        {
+            var shader = bundle.LoadAsset("assets/terraceharbor/runtime/terraceharborsurface.shader")?.TryCast<Shader>();
+            if (shader == null || shader.name != SurfaceName || !shader.isSupported)
+                throw new InvalidOperationException("当前图形设备不支持樱花港兼容材质，设备=" + SystemInfo.graphicsDeviceType);
+            _compatibilityShader = shader;
+            return shader;
+        }
+        finally { bundle.Unload(_compatibilityShader == null); }
+    }
+
+    public void Repair(GameObject root, bool compatibilitySurfaces)
     {
         // URP Lit supplies both the forward lighting and ShadowCaster passes.
         var srp = GraphicsSettings.currentRenderPipeline != null;
         var names = srp
-            ? new[] { "Universal Render Pipeline/Lit", "Universal Render Pipeline/Simple Lit", "Universal Render Pipeline/Unlit", "Unlit/Color", "Sprites/Default" }
+            ? new[] { LitShaderName, "Universal Render Pipeline/Simple Lit", "Universal Render Pipeline/Unlit", "Unlit/Color", "Sprites/Default" }
             : new[] { "Standard", "Unlit/Color", "Sprites/Default" };
         Shader? shader = null;
         foreach (var name in names)
@@ -36,7 +60,9 @@ internal sealed class MapRenderMaterials : IDisposable
         if (shader == null) throw new InvalidOperationException("没有找到可用的城市 Shader；pipeline=" + PipelineDescription);
         if (shader.name.Contains("Unlit", StringComparison.Ordinal) || shader.name == "Sprites/Default")
             Entry.Report("未找到 URP Lit/Simple Lit，暂用无光照材质保持可见；此模式没有阴影，需要地图包包含 URP Lit Shader。");
+        var compatibility = compatibilitySurfaces ? GetCompatibilityShader() : null;
         var slots = 0;
+        var compatibilitySlots = 0;
         foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
         {
             var materials = renderer.sharedMaterials.ToArray();
@@ -44,6 +70,19 @@ internal sealed class MapRenderMaterials : IDisposable
             {
                 var source = materials[i];
                 if (source != null && _owned.Contains(source)) continue;
+                if (compatibility != null && source != null && source.shader?.name == LitShaderName)
+                {
+                    if (!_replacements.TryGetValue(source, out var surface))
+                    {
+                        // Clone the packed material so textures, UVs and cutout settings stay intact.
+                        surface = new Material(source) { shader = compatibility, shaderKeywords = Array.Empty<string>() };
+                        _owned.Add(surface);
+                        _replacements.Add(source, surface);
+                    }
+                    materials[i] = surface;
+                    compatibilitySlots++;
+                    continue;
+                }
                 // Leave authored game-compatible shaders alone; fix imported built-in materials.
                 if (source != null && source.shader != null && source.shader.isSupported
                     && source.shader.name != "Standard" && source.shader.name != "Standard (Specular setup)"
@@ -87,7 +126,7 @@ internal sealed class MapRenderMaterials : IDisposable
             renderer.shadowCastingMode = ShadowCastingMode.On;
             renderer.receiveShadows = true;
         }
-        Entry.Report($"城市材质检查：pipeline={PipelineDescription}；替换材质槽={slots}，运行时材质={_owned.Count}；城市动态遮挡已关闭");
+        Entry.Report($"城市材质检查：pipeline={PipelineDescription}；替换材质槽={slots}，兼容材质槽={compatibilitySlots}，运行时材质={_owned.Count}；城市动态遮挡已关闭");
     }
 
     private static void SetFloat(Material material, string name, float value)

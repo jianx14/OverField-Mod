@@ -68,8 +68,11 @@ internal sealed class MapShadowLighting : IDisposable
 
     private void ReleaseSun()
     {
-        if (RenderSettings.sun == _sun) RenderSettings.sun = _previousSun;
-        if (_sun != null) UnityEngine.Object.Destroy(_sun.gameObject);
+        if (_sun != null)
+        {
+            if (RenderSettings.sun == _sun) RenderSettings.sun = _previousSun;
+            UnityEngine.Object.Destroy(_sun.gameObject);
+        }
         _sun = null;
         _previousSun = null;
     }

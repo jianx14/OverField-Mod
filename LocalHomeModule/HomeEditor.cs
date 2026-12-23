@@ -18,7 +18,7 @@ internal sealed partial class HomeRuntime
     partial void GuardMechanismEdit();
     private void RequireEditor()
     {
-        if(!Available || !enabled) throw new InvalidOperationException("请先进入家园并开启本地家园");
+        RequireOwnChannel();
         GuardMechanismEdit();
     }
     private static EditorState ValidateEditor(EditorState state)

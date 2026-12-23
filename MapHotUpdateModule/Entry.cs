@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
+using System.Threading.Tasks;
 using MelonLoader;
 using ModLoader;
 using HarmonyLib;
@@ -9,14 +11,14 @@ using mod;
 namespace MapHotUpdateModule;
 
 /// <summary>
-/// 地图导入模块：启动时只登记 NPC 并禁用配置中的旧地形；
-/// map-load 触发版本化地图包的后台准备、校验、原子激活和 NPC 迁移。
+/// 进入花园时自动准备并激活地图包，离开花园时清理地图并恢复原场景。
 /// </summary>
 public sealed class Entry : ILogic, IServiceProvider
 {
     private MapImportRuntime? _runtime;
     private HarmonyLib.Harmony? _harmony;
     internal static Entry? Current { get; private set; }
+    public const string LocalVersionMarker = "use-local-layout-module";
 
     internal void RunCommand(string command)
     {
@@ -29,6 +31,9 @@ public sealed class Entry : ILogic, IServiceProvider
                 break;
             case "status":
                 Report(runtime.Status);
+                break;
+            case "rollback":
+                runtime.Rollback();
                 break;
             case "hide":
                 runtime.HideConfigured();
@@ -43,7 +48,7 @@ public sealed class Entry : ILogic, IServiceProvider
                 runtime.GoToMap();
                 break;
             default:
-                Report("用法：~map replace（加载/替换），~map status（状态），~map hide（隐藏旧场景/非人物NPC），~map inspect（诊断），~map render（修正城市渲染层和材质），~map goto（前往地图锚点）");
+                Report("用法：~map replace（加载/替换），~map status（状态），~map rollback（恢复花园），~map hide（隐藏旧场景/非人物NPC），~map inspect（诊断），~map render（修正城市渲染层和材质），~map goto（前往地图锚点）");
                 break;
         }
     }
@@ -76,7 +81,7 @@ public sealed class Entry : ILogic, IServiceProvider
             Current = this;
             _harmony = new HarmonyLib.Harmony($"com.local.map_hot_update.{Guid.NewGuid():N}");
             _harmony.PatchAll(typeof(Entry).Assembly);
-            MelonLogger.Msg($"[{Name}] 已加载 v{Version}；使用 ~map replace 加载/替换地图，~map status 查询状态");
+            MelonLogger.Msg($"[{Name}] 已加载 v{Version}，进入花园时自动加载地图。使用 ~map status 查询状态");
         }
         catch
         {
@@ -97,6 +102,37 @@ public sealed class Entry : ILogic, IServiceProvider
             try { _runtime?.Dispose(); }
             finally { _runtime = null; }
         }
+    }
+}
+
+// The installed updater also replaces a newer local DLL when a remote hash differs.
+// Opt in only on installations with the local layout module selected. Other module IDs
+// and newer remote versions follow the host's normal update policy.
+[HarmonyPatch]
+internal static class LocalLayoutUpdatePolicy
+{
+    private static MethodInfo? FindUpdateMethod() => AccessTools.Method(typeof(LogicUpdater), "ProcessModuleAsync",
+        new[] { typeof(RemoteModuleInfo) });
+
+    [HarmonyPrepare]
+    private static bool Prepare() => FindUpdateMethod()?.ReturnType == typeof(Task<bool>);
+
+    [HarmonyTargetMethod]
+    private static MethodBase TargetMethod() => FindUpdateMethod()!;
+
+    [HarmonyPrefix]
+    private static bool Prefix(RemoteModuleInfo __0, ref Task<bool> __result)
+    {
+        var local = Entry.Current;
+        if (local == null || __0?.Id != "map_hot_update" || !Version.TryParse(local.Version, out var current) ||
+            !Version.TryParse(__0.Version, out var incoming) || incoming > current) return true;
+
+        string directory = Path.GetDirectoryName(LogicUpdater.Instance.GetModuleCachePath("map_hot_update"))!;
+        if (!File.Exists(Path.Combine(directory, Entry.LocalVersionMarker))) return true;
+
+        MelonLogger.Msg($"[MapHotUpdate] 保留已选择的本地布局模块 v{local.Version}，远程版本 v{__0.Version}");
+        __result = Task.FromResult(false);
+        return false;
     }
 }
 

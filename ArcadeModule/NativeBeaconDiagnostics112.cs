@@ -8,7 +8,7 @@ using UnityEngine;
 namespace ArcadeModule;
 
 /// <summary>Versioned, main-thread probes avoid resolving an older hotloaded assembly.</summary>
-public static class ArcadeAcceptance132
+public static class ArcadeAcceptance148Release
 {
     static Il2CppSystem.Action<AbstractPanel>? _opened;
     static UIResLoader? _loader;
@@ -16,6 +16,12 @@ public static class ArcadeAcceptance132
     public static void UpdateNetwork() => _ = ModLoader.LogicUpdater.Instance.CheckSingleModuleAsync("logic_main");
     public static void UI(string action, string path) => NativeArcadeUI.Verify(action, path);
     public static void Beacon(string action, string path) => NativeArcadeBeacon.Verify(action, path);
+    public static void Table(string action, string path) => (ArcadeRuntime.Current ?? throw new InvalidOperationException("Arcade runtime not loaded")).VerifyDoudizhu(action,path);
+    public static void Scratch(string action, string path)
+    {
+        try { (ArcadeRuntime.Current ?? throw new InvalidOperationException("Arcade runtime not loaded")).VerifyScratch(action, path); }
+        catch (Exception ex) { File.WriteAllText(path + ".action-error.txt", ex.ToString()); }
+    }
     public static void Capture(string action, string path)
     {
         try

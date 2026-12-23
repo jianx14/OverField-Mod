@@ -92,6 +92,10 @@ internal static class RegistrationTests
                 send = async request => { using var body = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync()); Check(body.RootElement.GetProperty("purpose").GetString() == (registering ? "register" : "login")); return Response(200, new { challenge_id = Id, image_png = Convert.ToBase64String(png), expires_in = 120 }); };
                 using var client = Client(); var challenge = await client.GetAccountChallengeAsync(User, registering); Check(challenge.CaptchaId == Id && challenge.ImagePng.SequenceEqual(png) && challenge.ExpiresInSeconds == 120);
             }
+            // The launcher contract does not require a fixed 32-character token;
+            // clients must accept a rotated but still URL-safe challenge id.
+            send = _ => Task.FromResult(Response(200, new { challenge_id = "short_token", image_png = Convert.ToBase64String(png), expires_in = 120 }));
+            using (var client = Client()) Check((await client.GetRegistrationChallengeAsync(User)).CaptchaId == "short_token");
             // A refused login captcha must not claim that public registration is closed.
             send = _ => Task.FromResult(Response(403, new { error = Password }));
             foreach (bool registering in new[] { false, true })

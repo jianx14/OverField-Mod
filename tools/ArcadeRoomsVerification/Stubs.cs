@@ -6,6 +6,8 @@ internal sealed class ClientSession(string id, string? nick)
 {
     public string SessionId { get; } = id;
     public string? Nick { get; } = nick;
+    public CancellationToken SessionToken => CancellationToken.None;
+    public bool Send(string line) => true;
     public Dictionary<string, bool> Channels { get; } = new(StringComparer.OrdinalIgnoreCase);
     public JsonValue Reply { get; private set; } = JsonValue.Null;
     public string? Error { get; private set; }

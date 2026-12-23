@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseAppHost>false</UseAppHost>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../ArcadeModule/DoudizhuTable.cs" Link="Production/DoudizhuTable.cs" />
+    <Compile Include="../../ArcadeModule/DoudizhuWallet.cs" Link="Production/DoudizhuWallet.cs" />
+    <Compile Include="../../ArcadeModule/ScratchCardPanel.cs" Link="Production/ScratchCardPanel.cs" />
+    <Reference Include="Newtonsoft.Json"><HintPath>../../libs/Newtonsoft.Json.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>

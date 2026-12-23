@@ -29,6 +29,11 @@ namespace Logic.Network
         private int _channelRevision;
         private string _activeHost = "";
         private int _activePort;
+        private string _activeNick = "";
+        private const int ReconnectLimit = 5;
+        private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(2);
+        private int _reconnectRemaining;
+        private DateTime _reconnectAt;
         private string _desiredChannel = "", _joinedChannel = "";
         private bool _channelBusy, _disposed;
         private DateTime _retryAt;
@@ -70,23 +75,33 @@ namespace Logic.Network
             {
                 if (_disposed) throw new ObjectDisposedException(nameof(BusinessNetworkRuntime));
                 cancellationToken.ThrowIfCancellationRequested();
+                // 手动操作接管后停止自动重试，即使复用同地址的在途连接。
+                _reconnectRemaining = 0;
                 if (string.Equals(_activeHost, host, StringComparison.OrdinalIgnoreCase) && _activePort == port)
                 {
                     if (IsConnected) return Task.CompletedTask;
                     if (IsConnecting && !_connectTask.IsCompleted) return _connectTask.WaitAsync(cancellationToken);
                 }
-                _activeHost = host; _activePort = port;
-                InvalidateConnection();
-                long generation = _generation;
-                var lifetime = new CancellationTokenSource();
-                _connection = lifetime;
-                IsConnecting = true;
-                CancellationToken token = lifetime.Token;
-                _connectTask = Task.Run(() => ConnectCore(host, port, nick, generation, token));
-                _ = _connectTask.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                _activeHost = host; _activePort = port; _activeNick = nick;
+                // 启动和手动连接均只尝试一次；只有已建立的连接意外断开才启动重连。
+                StartConnection(automatic: false);
                 return _connectTask.WaitAsync(cancellationToken);
             }
+        }
+        // 调用方持有 _state；每次尝试都使用新连接代次，丢弃旧连接的通知。
+        private void StartConnection(bool automatic)
+        {
+            InvalidateConnection();
+            long generation = _generation;
+            var lifetime = new CancellationTokenSource();
+            _connection = lifetime;
+            IsConnecting = true;
+            string host = _activeHost, nick = _activeNick;
+            int port = _activePort;
+            CancellationToken token = lifetime.Token;
+            _connectTask = Task.Run(() => ConnectCore(host, port, nick, generation, token, automatic));
+            _ = _connectTask.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         }
         private void InvalidateConnection()
         {
@@ -98,7 +113,7 @@ namespace Logic.Network
             var old = _client; _client = null; old?.Dispose();
             IsConnecting = false;
         }
-        private async Task ConnectCore(string host, int port, string nick, long generation, CancellationToken token)
+        private async Task ConnectCore(string host, int port, string nick, long generation, CancellationToken token, bool automatic)
         {
             ChatClient? client = null;
             bool locked = false;
@@ -135,14 +150,30 @@ namespace Logic.Network
                 });
                 connection.Disconnected += reason => Queue(generation, () =>
                 {
-                    if (!Current(generation, connection)) return;
+                    // 未完成握手的启动失败由 ConnectCore 处理，不进入断线重连。
+                    if (!Current(generation, connection) || string.IsNullOrEmpty(connection.Nick)) return;
                     try { ConnectionClosed?.Invoke(generation, HideEndpoint(reason)); }
-                    finally { lock (_state) { if (Current(generation, connection)) InvalidateConnection(); } }
+                    finally
+                    {
+                        lock (_state)
+                        {
+                            if (Current(generation, connection))
+                            {
+                                InvalidateConnection();
+                                _reconnectRemaining = ReconnectLimit;
+                                _reconnectAt = DateTime.UtcNow + ReconnectDelay;
+                            }
+                        }
+                    }
                     ResetRoster();
                     ConnectionChanged?.Invoke(false, HideEndpoint(reason));
                     Log("连接已断开：" + reason);
                 });
                 await connection.ConnectAsync(host, port, nick, token, nicknameRetryCount: 10).ConfigureAwait(false);
+                lock (_state)
+                {
+                    if (Current(generation, connection)) _reconnectRemaining = 0;
+                }
                 Queue(generation, () => Log("已连接，昵称：" + connection.Nick + "；等待游戏频道同步"));
             }
             catch (Exception e)
@@ -151,20 +182,34 @@ namespace Logic.Network
                 {
                     if (generation == _generation) { _client = null; client?.Dispose(); }
                 }
-                Queue(generation, () => { ResetRoster(); ConnectionChanged?.Invoke(false, HideEndpoint(e.Message)); });
+                Queue(generation, () =>
+                {
+                    ResetRoster();
+                    ConnectionChanged?.Invoke(false, HideEndpoint(e.Message));
+                    if (automatic) Log(_reconnectRemaining == 0
+                        ? "重连失败，已尝试 5 次，停止自动连接"
+                        : "重连失败：" + e.Message);
+                });
                 if (e is ChatException protocolError) throw new BusinessNetworkException(protocolError.Code, protocolError.Message);
                 throw;
             }
             finally
             {
                 if (locked) ChannelGate.Release();
-                lock (_state) { if (generation == _generation) IsConnecting = false; }
+                lock (_state)
+                {
+                    if (generation == _generation)
+                    {
+                        IsConnecting = false;
+                        _reconnectAt = DateTime.UtcNow + ReconnectDelay;
+                    }
+                }
             }
         }
         public void Disconnect()
         {
             long generation;
-            lock (_state) { InvalidateConnection(); generation = _generation; }
+            lock (_state) { _reconnectRemaining = 0; InvalidateConnection(); generation = _generation; }
             Queue(generation, () => { ResetRoster(); ConnectionChanged?.Invoke(false, "主动断开"); Log("已断开连接"); });
         }
         /// <summary>Call on the Unity main thread every frame, even outside the home scene.</summary>
@@ -180,6 +225,16 @@ namespace Logic.Network
             }
             for (int i = 0; i < 256 && _main.TryDequeue(out var action); i++)
                 try { action(); } catch (Exception e) { Log("事件处理失败：" + e.Message); }
+            lock (_state)
+            {
+                if (!_disposed && !IsConnected && !IsConnecting && _connectTask.IsCompleted &&
+                    _reconnectRemaining > 0 && DateTime.UtcNow >= _reconnectAt)
+                {
+                    _reconnectRemaining--;
+                    Log($"正在重连（{ReconnectLimit - _reconnectRemaining}/{ReconnectLimit}）");
+                    StartConnection(automatic: true);
+                }
+            }
             ChatClient? client = _client;
             if (client?.IsConnected != true || _channelBusy || DateTime.UtcNow < _retryAt || ChannelReady ||
                 (desired.Length == 0 && client.Channels.Count == 0)) return;

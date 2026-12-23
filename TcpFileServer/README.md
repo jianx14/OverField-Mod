@@ -24,7 +24,7 @@ dotnet .\TcpFileServer\bin\Release\net6.0\win-x64\TcpFileServer.dll 10086 .\Game
 ## 参数与退出
 
 ```text
-TcpFileServer.exe [端口=10086] [根目录=程序所在目录\Mods] [最大连接数=64] [超时秒数=30]
+TcpFileServer.exe [端口=10086] [根目录=程序所在目录\Mods] [最大连接数=64] [超时秒数=30] [同步配置=程序所在目录\TcpFileServer.sync.json]
 ```
 
 所有参数均为位置参数。例如将连接上限设为 32、超时设为 15 秒：
@@ -36,6 +36,64 @@ dotnet .\TcpFileServer\bin\Release\net6.0\win-x64\TcpFileServer.dll 10086 .\Game
 端口允许范围是 1–65535，最大连接数是 1–4096，超时秒数是 1–3600。请求头与完整文件名共享一次读取期限；传输文件时，每块异步读取和写入共享一次期限，正常的大文件传输没有整文件总时长限制。超过连接上限的额外连接会被关闭。
 
 在服务器控制台按 **Ctrl+C**，或输入 `stop` 并回车，即可停止监听、取消活跃传输并等待连接关闭。已运行的旧实例必须先退出，再手动启动新编译的二进制，才能加载此次更新；单独重新编译不会更新正在运行的进程。端口已占用时，新实例会报错退出。
+
+## 请求显示与流量统计日志
+
+控制台显示每个已完整解码的客户端请求，包含客户端地址、文件名或接口路径，例如 `[TCP] 请求 127.0.0.1:54321: "version.json"`。普通文件、资源接口、根同步清单和不存在/无效路径的请求均会显示；请求中的换行和控制字符转义后显示，中文保留可读。无法解码或未收完整的请求沿用错误提示。仅显示请求名称，不输出文件内容。流量统计的启动、周期和退出汇总只写入文件；日志写入失败仍显示一次故障提示。
+
+启动后默认每 60 秒检查一次流量；本周期有接收或发送字节时，才在后台追加 JSONL 记录（流量统计不显示在控制台）到每日文件 `traffic-TcpFileServer-端口-yyyyMMdd.jsonl`（UTC 日期），空闲周期不写日志。启动和正常退出还分别写入 `start`、`stop` 记录，周期记录为 `interval`。日志包含累计及本周期的接收/发送字节数与字节/秒速率；跳过空闲周期不影响下一周期速率的计算，退出记录包含最后一个不足整周期的统计。每个实例按监听端口区分文件。
+
+默认日志目录为程序所在目录的 `logs`。如果该目录位于服务根目录内，则改用同步配置文件所在目录的 `logs`；若仍在服务根目录内，程序明确报错退出。可用 `SERVER_TRAFFIC_LOG_DIR` 指定其他目录（相对路径以工作目录为基准），但必须位于服务根目录之外，且目录及祖先不能是重解析点，避免日志被公开下载或卷入镜像同步。
+
+```powershell
+$env:SERVER_TRAFFIC_LOG_DIR = 'D:\ServerLogs\TcpFileServer'
+$env:TRAFFIC_LOG_INTERVAL_SECONDS = '60'
+```
+
+`TRAFFIC_LOG_INTERVAL_SECONDS` 允许整数 1–86400，默认 60 秒。统计分为两个类别：`clients` 为服务给客户端下载的全部连接（普通文件、资源、镜像清单、错误响应及坏请求均包括），`upstream` 为本实例主动向根服务器同步的连接。每个网络流只包装一次，包含请求/响应协议头；本地磁盘读写不计入。只统计 Stream 实际成功完成的读写字节，不包含 TCP/IP 头、重传和失败 Write 可能已发送的部分字节。因此日志反映应用层网络流量，不是网卡层总流量。根服务器给副本发送的数据计在根服务器的 `clients`，副本接收同一批数据计在副本的 `upstream`，汇总多节点时需注意这一口径。强制结束进程无法保证写入 `stop` 记录。
+
+## 根服务器与定时同步
+
+未设置上游的实例就是根服务器。把正式发布文件放进根服务器的服务目录；其他实例设置根服务器后，会同步整个目录（包括 DLL、`version.json` 和 `Resources` 等子目录），并照常为游戏客户端提供下载。根服务器与副本均需要运行支持此功能的新版本。
+
+每个实例使用独立 JSON 配置，默认在程序目录生成 `TcpFileServer.sync.json`。多个实例共用同一套二进制时，请用第五个参数指定各自配置。配置必须放在服务目录以外；配置文件缺失时会创建默认配置，错误配置则报错退出。
+
+```json
+{
+  "rootServer": "192.168.1.10:10086",
+  "syncIntervalSeconds": 60,
+  "syncTimeoutSeconds": 30
+}
+```
+
+`rootServer` 为 `null` 或空字符串表示不从其他服务器同步。周期允许 1–86400 秒，超时允许 1–3600 秒（每次网络请求的总期限）；IPv6 地址用 `[::1]:10086` 格式。设置上游后启动立即检查，以后每轮结束等待指定周期。上游故障时保留本地文件并在下一周期重试，文件服务继续运行。
+
+例如在另一台机器上准备 `D:\MirrorMods` 目录，将上述 JSON 保存到 `D:\ServerConfig\mirror.json`，然后运行：
+
+```powershell
+dotnet .\TcpFileServer\bin\Release\net6.0\win-x64\TcpFileServer.dll 10086 D:\MirrorMods 64 30 D:\ServerConfig\mirror.json
+```
+
+也可以在正在运行的服务器控制台设置，无需重启：
+
+```text
+root 192.168.1.10:10086
+interval 60
+sync
+status
+root off
+```
+
+- `root 地址:端口`：设置上游并立即检查；`root off`：停止同步，使当前实例独立提供本地文件。
+- `interval 秒数`：修改周期并立即重新检查。根服务器和周期设置会原子保存到该实例的配置文件，下次启动继续使用。
+- `sync`：安排立即检查；若本轮正在执行，则结束后再检查一次。多次触发会合并，不会并发写同一目录。
+- `status`：查看上游、周期、同步状态与最近成功时间（UTC）。`stop` 或 Ctrl+C 同时取消同步与文件下载。
+
+同步通过保留请求 `@mirror/manifest.json` 获得版本为 1 的 JSON 清单，字段为 `files: [{path,size,sha256}]`，然后沿用旧下载协议请求相对路径。先比较本地 SHA256，只下载变化文件。新文件在服务目录外暂存，长度、内容 SHA256 均验证成功后才开始发布；每个文件原子替换，根目录的 `version.json` 最后替换。正常下载中打开的旧文件仍可完成传输。
+
+一轮下载/校验失败不会发布该轮新文件；磁盘故障等提交阶段错误可能导致部分文件已替换，下轮会重新核对并修复。此实现不提供整个目录跨文件事务，根服务器发布期间发生文件变化时，副本会因校验不符放弃本轮并稍后重试。**不删除副本上的多余文件**，因此上游删除文件不会自动删除副本旧文件；若需撤下模块，请先更新启用状态或版本清单，再按需手动清理各节点。
+
+清单最多 10000 个文件、8 MiB；目录扫描最多 10000 个目录（含空目录）；单个文件沿用 `Int32.MaxValue` 上限。同步路径不允许越界、重解析点或 Windows 特殊设备名。上游配置不允许直接指向自身地址，部署时也应避免节点相互引用形成环。不要让两个实例写入同一个服务目录。上游需为可信服务器；SHA256 用于内容一致性校验，协议仍不提供身份认证或加密。
 
 ## 文件与协议约束
 
@@ -75,5 +133,30 @@ python verify_tcp.py
 ```
 
 脚本需要 Python 3，使用标准库，无需安装第三方依赖。它在 `TcpFileServer` 内创建临时测试数据，启动短生命周期服务器，通过真实 TCP 验证协议、旧 DLL 下载、路径越界与重解析点、流式文件内容、异步读写超时、连接上限及优雅退出；另覆盖资源清单与 hash 下载、PNG/JPG/JPEG、运行中新增替换、并发替换时 hash 一致性、128 项去重上限、破损图、尺寸/大小/名称越界、非法 catalog 与目录联接。完成后退出测试服务器并清理临时数据。若已有其他程序监听 10086，脚本会验证默认端口冲突退出，并明确跳过默认端口成功绑定检查，不会停止已有程序。
+
+镜像功能使用独立的真实多进程验证脚本：
+
+```powershell
+python -X utf8 .\TcpFileServer\verify_mirror.py
+```
+
+现有实例锁住默认构建输出时，无需停止它即可将新版本构建到独立目录，并指定待测 DLL：
+
+```powershell
+dotnet build .\TcpFileServer\TcpFileServer.csproj -c Release -o .\artifacts\tcp-mirror-new
+python -X utf8 .\TcpFileServer\verify_tcp.py .\artifacts\tcp-mirror-new\TcpFileServer.dll
+python -X utf8 .\TcpFileServer\verify_mirror.py .\artifacts\tcp-mirror-new\TcpFileServer.dll
+```
+
+镜像脚本使用临时目录和动态端口，覆盖真实根/副本、启动/定时/手动同步、10MiB 文件、Unicode 子目录、跳过未变文件、保存配置与重启、离线继续服务、错误路径/哈希/截断不发布、旧客户端可用、在途取消和错误配置。会退出全部自建进程并清理临时文件。
+
+流量统计使用独立的短测试，不重复上述完整协议/镜像验证：
+
+```powershell
+dotnet build .\TcpFileServer\TcpFileServer.csproj -o .\artifacts\tcp-traffic -c Release --no-restore
+python -X utf8 .\TcpFileServer\verify_traffic.py .\artifacts\tcp-traffic\TcpFileServer.dll
+```
+
+脚本以动态端口启动根服务器与副本，逐字节核对文件、资源清单、错误帧、坏请求及镜像同步的 `clients`/`upstream` 累计值（含协议头），检查周期值求和、速率与 `start`/`interval`/`stop`，并检查日志目录越界配置拒绝、默认目录回退和周期参数校验。只退出脚本自己启动的进程，不停止已有服务。
 
 当前项目保留 `net6.0` 以兼容已有部署；新 SDK 构建可能提示 NETSDK1138，因为 .NET 6 已停止支持。

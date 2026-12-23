@@ -4,10 +4,10 @@
     <OutputType>Library</OutputType>
     <AssemblyName>MapHotUpdateModule</AssemblyName>
     <RootNamespace>MapHotUpdateModule</RootNamespace>
-    <Version>1.0.6</Version>
+    <Version>1.1.0</Version>
     <ModuleId>map_hot_update</ModuleId>
     <ModulePriority>90</ModulePriority>
-    <ModuleNotes>启动禁用游戏地形，按真实 NPC 父对象导入版本化城市地图</ModuleNotes>
+    <ModuleNotes>读取 Unity 布局并使用游戏原版资源重建地图</ModuleNotes>
     <PlatformTarget>x64</PlatformTarget>
     <Platforms>AnyCPU;x64</Platforms>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -18,7 +18,8 @@
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Entry.cs;MapImportRuntime.cs;MapPackage.cs;NpcIdentity.cs;MapRenderMaterials.cs;MapShadowLighting.cs" />
+    <Compile Include="Entry.cs;MapImportRuntime.cs;MapPackage.cs;MapLayout.cs;MapLayoutRuntime.cs;NpcIdentity.cs;MapRenderMaterials.cs;MapShadowLighting.cs" />
+    <EmbeddedResource Include="Resources\terrace_harbor_surface" LogicalName="terrace_harbor_surface" />
     <ProjectReference Include="..\mod\mod.csproj" Private="false" GlobalPropertiesToRemove="Version;AssemblyVersion;FileVersion;InformationalVersion;ModuleId;ModulePriority;ModuleEnabled" />
     <Reference Include="MelonLoader"><HintPath>..\libs\MelonLoader.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Assembly-CSharp-firstpass"><HintPath>..\libs\Assembly-CSharp-firstpass.dll</HintPath><Private>false</Private></Reference>
@@ -26,6 +27,8 @@
     <Reference Include="0Harmony"><HintPath>..\libs\0Harmony.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>..\libs\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.AssetBundleModule"><HintPath>..\libs\UnityEngine.AssetBundleModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.PhysicsModule"><HintPath>..\libs\UnityEngine.PhysicsModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppYooAsset"><HintPath>..\libs\Il2CppYooAsset.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Unity.RenderPipelines.Universal.Runtime"><HintPath>..\libs\Unity.RenderPipelines.Universal.Runtime.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Unity.RenderPipelines.Core.Runtime"><HintPath>..\libs\Unity.RenderPipelines.Core.Runtime.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.AnimationModule"><HintPath>..\libs\UnityEngine.AnimationModule.dll</HintPath><Private>false</Private></Reference>

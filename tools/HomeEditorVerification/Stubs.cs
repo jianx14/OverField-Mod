@@ -28,6 +28,10 @@ namespace LocalHomeModule
         internal HomeRuntime(string path) { SavePath=path; }
         private void MarkDirty(bool editing=false) { DirtyCalls++; }
         private void Say(string text) { LastMessage=text; }
+        private void RequireOwnChannel()
+        {
+            if(!Available || !enabled) throw new InvalidOperationException("本地家园未开启");
+        }
 
         // Test-only partial helpers reach production private methods and state.
         internal long SelectionEpochForTest => selectionEpoch;

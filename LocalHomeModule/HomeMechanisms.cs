@@ -56,10 +56,7 @@ internal sealed partial class HomeRuntime
         if(mechanismDebug || mechanismStarts.Count>0 || debugStarts.Count>0)
             throw new InvalidOperationException("修改家具前请退出独立调试并重置机关");
     }
-    private void RequireMechanisms()
-    {
-        if(!Available || !enabled) throw new InvalidOperationException("请先进入家园并开启本地家园");
-    }
+    private void RequireMechanisms() => RequireOwnChannel();
     private static MechanismTrigger[] ValidateTriggers(MechanismTrigger[] triggers,MechanismDefinition[] nodes)
     {
         if(triggers==null || triggers.Length>128) throw new ArgumentException("触发器数量上限128");
@@ -124,11 +121,16 @@ internal sealed partial class HomeRuntime
     { RequireMechanisms(); ActiveStarts.Clear(); ActiveEventProgress.Clear(); if(mechanismDebug) debugFrozen=0; else { mechanismFrozen=0; MarkMechanismClock(); } triggerInside.Clear(); Say("所有机关已恢复启动前"); }
     internal void FireTrigger(string id)
     { RequireMechanisms(); var t=mechanismConfig.Triggers.FirstOrDefault(t=>t.Id==id)??throw new ArgumentException("触发器不存在"); foreach(string target in t.Targets) StartMechanisms(target); }
-    private void ClearMechanisms(bool config=false)
+    private void ClearLocalMechanisms()
     {
         ClearRotationPreview();
         mechanismStarts.Clear(); debugStarts.Clear(); ClearMechanismEvents(); mechanismFrozen=debugFrozen=0; mechanismDebug=false;
-        remoteMechanisms.Clear(); mechanismChunks.Clear(); mechanismRecovery.Clear(); mechanismBaselineRevision=0; mechanismFullPending=true; triggerInside.Clear(); mechanismItemsStamp="";
+        mechanismBaselineRevision=0; ForceMechanismSnapshot(); triggerInside.Clear();
+    }
+    private void ClearMechanisms(bool config=false)
+    {
+        ClearLocalMechanisms();
+        remoteMechanisms.Clear(); mechanismChunks.Clear(); mechanismRecovery.Clear(); mechanismItemsStamp="";
         if(config) mechanismConfig=new(Array.Empty<MechanismDefinition>(),Array.Empty<MechanismTrigger>());
     }
     private void LoadMechanisms()
@@ -165,7 +167,16 @@ internal sealed partial class HomeRuntime
         if(fallback.Length>0 && !p.Items!.SequenceEqual(fallback)) return fallback;
         return MechanismEngine.Evaluate(p.Nodes!,p.Items!,p.Starts,p.Frozen>0?p.Frozen:now);
     }
-    private void TickMechanisms()
+    private void TickMechanisms(bool canPlace)
+    {
+        // Visitors still recover incomplete remote layouts and mechanism packets.
+        foreach(var entry in mechanismChunks)
+            if(entry.Value.Parts.Any(p=>p==null) && DateTime.UtcNow-entry.Value.At>TimeSpan.FromSeconds(10)) RequestMechanismRecovery(entry.Key);
+        if(online && mechanismRecovery.Count>0 && DateTime.UtcNow>=mechanismRecoveryAt)
+        { requestPeers=true; MarkDirty(); mechanismRecoveryAt=DateTime.UtcNow.AddSeconds(10); }
+        if(canPlace) TickLocalMechanisms();
+    }
+    private void TickLocalMechanisms()
     {
         long now=UtcMs;
         string stamp=JsonSerializer.Serialize(Items);
@@ -185,12 +196,6 @@ internal sealed partial class HomeRuntime
                 if(!inside) triggerInside.Remove(t.Id);
             }
         TickMechanismEvents(now);
-        // Missing fragments and unknown clock baselines use the existing peer snapshot
-        // request, with retries independent of local mechanism changes.
-        foreach(var entry in mechanismChunks)
-            if(entry.Value.Parts.Any(p=>p==null) && DateTime.UtcNow-entry.Value.At>TimeSpan.FromSeconds(10)) RequestMechanismRecovery(entry.Key);
-        if(online && mechanismRecovery.Count>0 && DateTime.UtcNow>=mechanismRecoveryAt)
-        { requestPeers=true; MarkDirty(); mechanismRecoveryAt=DateTime.UtcNow.AddSeconds(10); }
         if(!mechanismSending.IsCompleted) return;
         if(mechanismSending.IsFaulted || mechanismSending.IsCanceled || !mechanismSending.Result)
         { mechanismPending=true; mechanismFullPending=true; mechanismSending=Task.FromResult(true); }

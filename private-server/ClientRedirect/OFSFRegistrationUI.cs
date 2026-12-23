@@ -80,6 +80,15 @@ internal sealed class OFSFRegistrationUI : IDisposable
             }
             catch (Exception ex)
             {
+                // Current OF-SF login is optimistic: try without a captcha first;
+                // the realm asks for one with HTTP 428 only when required. Match
+                // the launcher by fetching that login challenge automatically.
+                if (!_registering && ex is OFSFRegistrationException { CaptchaRequired: true })
+                {
+                    InvalidateCaptcha();
+                    BeginChallenge(_username, false, "服务器要求验证码，正在加载登录验证码…");
+                    return;
+                }
                 InvalidateCaptcha();
                 _status = SafeError(ex, "无法加载验证码，请重试或查看客户端日志。");
             }
@@ -191,11 +200,15 @@ internal sealed class OFSFRegistrationUI : IDisposable
             _status = "请先输入用户名。";
             return;
         }
+        BeginChallenge(_username, _registering, "正在加载服务器验证码…");
+    }
+
+    private void BeginChallenge(string username, bool registering, string status)
+    {
+        if (_disposed || Cancelled || Pending) return;
         InvalidateCaptcha();
-        _captchaUsername = _username;
-        var username = _username;
-        var registering = _registering;
-        _status = "正在加载服务器验证码…";
+        _captchaUsername = username;
+        _status = status;
         // Even a delegate with synchronous setup cannot block Unity's event loop.
         _challengeTask = Task.Run(() => _challenge(username, registering));
     }

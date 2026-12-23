@@ -11,6 +11,10 @@ public static class RoadConnectionProbe{
  foreach(var l in UnityEngine.Object.FindObjectsByType<Light>(FindObjectsSortMode.None))UnityEngine.Object.DestroyImmediate(l.gameObject);
  var light=new GameObject("ProbeSun").AddComponent<Light>();light.type=LightType.Directional;light.intensity=1.05f;light.transform.rotation=Quaternion.Euler(50,-30,0);RenderSettings.fog=false;RenderSettings.ambientLight=new Color(.6f,.6f,.6f);
  var cam=new GameObject("ProbeCamera").AddComponent<Camera>();cam.clearFlags=CameraClearFlags.SolidColor;cam.backgroundColor=new Color(.6f,.78f,.86f);cam.farClipPlane=2000;cam.nearClipPlane=.2f;
- Shot(cam,"original-top.png",new Vector3(10,250,-15),new Vector3(10,0,-15),true);Shot(cam,"original-context.png",new Vector3(100,90,-130),new Vector3(0,0,0));Debug.Log("ROAD_PROBE_DONE");EditorApplication.Exit(0);
+  Shot(cam,"original-top.png",new Vector3(10,250,-15),new Vector3(10,0,-15),true);Shot(cam,"original-context.png",new Vector3(100,90,-130),new Vector3(0,0,0));
+  Shot(cam,"original-shop-block-top.png",new Vector3(-9,250,-150),new Vector3(-9,0,-150),true);
+  Shot(cam,"original-shop-block.png",new Vector3(-57,23,-108),new Vector3(-27,7,-152));
+  File.WriteAllText(O+"/local-renderers.json",JsonUtility.ToJson(new Result { context=tt.Where(t=>t&&t.gameObject.activeInHierarchy).Select(t=>t.GetComponent<Renderer>()).Where(q=>q&&q.bounds.max.z>-210&&q.bounds.min.z<-90&&q.bounds.max.x>-100&&q.bounds.min.x<65).Select(R).Select(q=>{q.center/=100;q.size/=100;return q;}).ToArray()},true));
+  Debug.Log("ROAD_PROBE_DONE");EditorApplication.Exit(0);
  }catch(Exception e){Debug.LogException(e);EditorApplication.Exit(2);}}
 }

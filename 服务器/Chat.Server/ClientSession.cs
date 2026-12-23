@@ -76,6 +76,23 @@ internal sealed class ClientSession : IDisposable
         return true;
     }
 
+    private long _actionBudgetTick = Environment.TickCount64;
+    private int _actionBudgetRequests;
+
+    // Called only by this connection's command loop.
+    public bool TryActionStateBudget()
+    {
+        long now = Environment.TickCount64;
+        if (now - _actionBudgetTick >= 1000)
+        {
+            _actionBudgetTick = now;
+            _actionBudgetRequests = 0;
+        }
+        if (_actionBudgetRequests >= 12) return false;
+        _actionBudgetRequests++;
+        return true;
+    }
+
     public TcpClient Tcp { get; }
 
     public string Remote { get; }

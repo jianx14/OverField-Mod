@@ -14,7 +14,7 @@ public sealed class Entry : ILogic, IServiceProvider
             ["close"] = () => panel?.SetVisible(false)
         } : null;
     public string Name => "LocalHomeModule";
-    public string Version => "1.12.0";
+    public string Version => "1.13.0";
     private static HomePanel? panel;
     internal static void Command(string[] args)
     {

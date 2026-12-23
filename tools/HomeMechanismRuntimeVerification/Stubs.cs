@@ -17,7 +17,8 @@ namespace LocalHomeModule {
   internal Task<bool> NextPublish=Task.FromResult(true);
   private Task<bool> Publish(string[] frames,object? client,int revision,string room) {Published.Add(frames);return NextPublish;}
   internal void EditForTest(Placement[] items) { GuardMechanismEdit(); CheckMechanismItems(items); Items=items; }
-  internal void TickForTest()=>TickMechanisms(); internal void LoadForTest()=>LoadMechanisms();
+   private void RequireOwnChannel() { if(!Available || !enabled) throw new InvalidOperationException("本地家园未开启"); }
+   internal void TickForTest()=>TickMechanisms(true); internal void LoadForTest()=>LoadMechanisms();
   internal bool ReceiveForTest(string owner,string text)=>ReceiveMechanisms(owner,text);
   internal Dictionary<string,long> Starts=>new(mechanismStarts); internal long Frozen=>mechanismFrozen;
    internal Dictionary<string,long> DebugStarts=>new(debugStarts); internal long DebugFrozen=>debugFrozen;

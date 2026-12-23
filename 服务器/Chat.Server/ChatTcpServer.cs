@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Chat.Protocol;
+using ServerTraffic;
 
 namespace Chat.Server;
 
@@ -19,17 +20,22 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
     private readonly ScreenRelay _screens = new(options, hub);
     private readonly EmojiRelay _emojis = new(options, hub);
     private readonly EmojiPrivateRelay _privateEmojis = new(options, hub);
+    private readonly ActionStateRelay _actionStates = new(options.MaxLineBytes);
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         IPAddress address = ResolveBindAddress(options.Host);
         TcpListener listener = new(address, options.Port);
+        using TrafficLog traffic = new("Chat.Server", options.Port,
+            Environment.GetEnvironmentVariable("SERVER_TRAFFIC_LOG_DIR") ?? Path.Combine(AppContext.BaseDirectory, "logs"));
         listener.Start();
+        ConcurrentDictionary<long, Task> handlers = new();
+        long nextHandlerId = 0;
         using CancellationTokenSource arcadeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Task arcadeTask = _arcade.RunAsync(arcadeCts.Token);
 
         Log.Info($"聊天服务器已启动，监听 {address}:{options.Port}");
-        Log.Info($"构建 {typeof(ChatTcpServer).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}｜支持 ARCADE -> ARCADE_EVENT；SCREEN -> SCREENMSG；BOARD -> BOARDMSG（正文 24000 UTF-8 字节）");
+        Log.Info($"构建 {typeof(ChatTcpServer).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}｜支持 ARCADE -> ARCADE_EVENT；SCREEN -> SCREENMSG；BOARD -> BOARDMSG（正文 24000 UTF-8 字节）；ACTION_STATE");
         Log.Info($"默认频道 #{options.DefaultChannel}｜心跳 {options.HeartbeatSeconds}s｜死连接超时 {options.TimeoutSeconds}s");
         Log.Info($"单次传输上限（一行）{options.MaxLineBytes} 字节｜消息正文上限 {options.MaxTextChars} 字符");
 
@@ -60,19 +66,37 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
                     continue;
                 }
 
-                _ = Task.Run(() => HandleClientAsync(tcp, cancellationToken), CancellationToken.None);
+                long handlerId = ++nextHandlerId;
+                Task handler = Task.Run(() => HandleClientAsync(tcp, traffic, arcadeCts.Token), CancellationToken.None);
+                handlers[handlerId] = handler;
+                _ = handler.ContinueWith(completed =>
+                {
+                    handlers.TryRemove(handlerId, out _);
+                    if (completed.Exception is not null)
+                        Log.Error($"连接处理异常: {completed.Exception}");
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         }
         finally
         {
             listener.Stop();
             arcadeCts.Cancel();
-            await arcadeTask.ConfigureAwait(false);
-            await ShutdownAsync().ConfigureAwait(false);
+            try
+            {
+                await arcadeTask.ConfigureAwait(false);
+            }
+            finally
+            {
+                await ShutdownAsync().ConfigureAwait(false);
+                // Accepted handlers may not have registered a session yet. Await them as
+                // well, so the final traffic record includes every completed socket I/O.
+                await Task.WhenAll(handlers.Values).ConfigureAwait(false);
+                Log.Info("服务器已停止");
+            }
         }
     }
 
-    private async Task HandleClientAsync(TcpClient tcp, CancellationToken serverToken)
+    private async Task HandleClientAsync(TcpClient tcp, TrafficLog traffic, CancellationToken serverToken)
     {
         tcp.NoDelay = true;
 
@@ -87,10 +111,11 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
 
         Task? writerTask = null;
         Task? heartbeatTask = null;
+        Stream? stream = null;
 
         try
         {
-            NetworkStream stream = tcp.GetStream();
+            stream = traffic.Wrap(tcp.GetStream(), "clients");
             Task writer = Task.Run(() => WriteLoopAsync(session, stream, token), CancellationToken.None);
             writerTask = writer;
 
@@ -191,6 +216,7 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
         finally
         {
             await CleanupAsync(session, sessionCts, writerTask, heartbeatTask, reason).ConfigureAwait(false);
+            stream?.Dispose();
         }
     }
 
@@ -213,6 +239,10 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
 
             case "BOARD":
                 return HandleBoard(session, payload);
+
+            case ActionStateRelay.Command:
+                if (EnsureHandshaken(session, payload)) _actionStates.Handle(session, payload);
+                return true;
 
             case Wire.CmdHello:
                 return HandleHello(session, payload);
@@ -606,7 +636,7 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
         return false;
     }
 
-    private static async Task WriteLoopAsync(ClientSession session, NetworkStream stream, CancellationToken token)
+    private static async Task WriteLoopAsync(ClientSession session, Stream stream, CancellationToken token)
     {
         try
         {
@@ -663,6 +693,7 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
     private async Task CleanupAsync(ClientSession session, CancellationTokenSource sessionCts, Task? writerTask, Task? heartbeatTask, string reason)
     {
         session.Complete();
+        _actionStates.Disconnect(session);
         _games.Disconnect(session, reason);
         foreach (string channel in session.Channels.Keys.ToArray()) _arcade.Leave(session, channel, "disconnected");
 
@@ -715,6 +746,11 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
 
         session.Dispose();
 
+        // Closing the socket unblocks any pending write. Do not let writer or
+        // heartbeat work outlive the handler and its traffic accounting scope.
+        if (writerTask is not null) await writerTask.ConfigureAwait(false);
+        if (heartbeatTask is not null) await heartbeatTask.ConfigureAwait(false);
+
         Log.Info($"[#{session.Id}] {session.DisplayName} 断开: {reason}（当前连接数 {_sessions.Count}）");
     }
 
@@ -735,7 +771,6 @@ internal sealed class ChatTcpServer(ServerOptions options, ChatHub hub)
             session.Dispose();
         }
 
-        Log.Info("服务器已停止");
     }
 
     private static IPAddress ResolveBindAddress(string host)

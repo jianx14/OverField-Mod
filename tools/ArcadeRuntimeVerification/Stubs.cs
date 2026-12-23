@@ -54,6 +54,10 @@ namespace MelonLoader
     internal static class MelonEvents { public static Event OnGUI { get; } = new(); }
     internal sealed class Event { public void Subscribe(Action callback) { } public void Unsubscribe(Action callback) { } }
 }
+namespace MelonLoader.Utils
+{
+    internal static class MelonEnvironment { public static string UserDataDirectory => throw new InvalidOperationException("Tests must inject a temporary wallet path"); }
+}
 namespace UnityEngine
 {
     internal static class Time { public static float unscaledTime; public static float realtimeSinceStartup; }
@@ -87,6 +91,8 @@ namespace ArcadeModule
         public bool OperationsEnabled => State != null && Status.Length == 0;
         public Action? LeaveRequested { get; set; }
         public Action<string>? RoomSelected { get; set; }
+        public string SelectedGameType { get; set; } = "blocks";
+        public Action<string>? GameSelected { get; set; }
         public Action<string>? JoinRequestedMatch { get; set; }
         public JArray Rooms { get; private set; } = new();
         public void ApplyRooms(JArray rooms, string selected, string self) { Rooms = (JArray)rooms.DeepClone(); }
@@ -94,7 +100,8 @@ namespace ArcadeModule
         public static void SuppressCarryHall(bool force = false) { }
         public void Install() { }
         public void Hide() { }
-        public void Dispose() { }
+        public bool ThrowOnDispose { get; set; }
+        public void Dispose() { if(ThrowOnDispose) throw new InvalidOperationException("native cleanup failed"); }
         public static int LocalHeadId { get; set; } = 123;
         public bool MembersOnly { get; private set; }
         public void OpenCustomRoom(bool membersOnly = false) { OpenCount++; MembersOnly = membersOnly; }
@@ -122,5 +129,44 @@ namespace ArcadeModule
         public void Award(int rank, int dance, JArray? ranking, string self) { }
         public void Restore() { }
         public void Dispose() { }
+    }
+    internal sealed class DoudizhuTable : IDisposable
+    {
+        public bool Visible { get; private set; }
+        public bool Expanded => Visible;
+        public void Apply(JObject? state,string self) { Visible=(string?)state?["gameType"]=="doudizhu" && (string?)state["phase"]!="lobby"; }
+        public void Clear() { Visible=false; }
+        public void Open() { }
+        public void SetNotice(string text) { }
+        public void SetWallet(JObject wallet) { Wallet = (JObject)wallet.DeepClone(); }
+        public JObject? Wallet { get; private set; }
+        public void Draw(bool busy,Action<string,JObject?> send,Action leave) { }
+        public JObject Diagnostics(bool busy) => new JObject();
+        public void Dispose() { }
+    }
+    internal sealed class DoudizhuInputBlock : IDisposable
+    {
+        public bool Blocked { get; private set; }
+        public void Sync(bool expanded) => Blocked=expanded;
+        public object Diagnostics() => new { blocked=Blocked };
+        public void Dispose() => Blocked=false;
+    }
+    internal sealed class NativeScratchEntry : IDisposable
+    {
+        private readonly Action _open;
+        public NativeScratchEntry(Action open) => _open = open;
+        public void Install() { }
+        public void Tick() { }
+        public JObject Verify(string action) { if (action == "press") _open(); return new JObject(); }
+        public void Dispose() { }
+    }
+    internal sealed class ScratchCardPanel
+    {
+        private readonly DoudizhuWallet _wallet;
+        public ScratchCardPanel(DoudizhuWallet wallet, Action walletChanged) => _wallet = wallet;
+        public bool Visible { get; private set; }
+        public void Open() { _wallet.RefreshScratch(); Visible = true; }
+        public void Close() => Visible = false;
+        public void Draw() { }
     }
 }

@@ -4,7 +4,7 @@ namespace ArcadeModule;
 public sealed class Entry : ILogic, IServiceProvider
 {
  public string Name => "ArcadeModule";
- public string Version => "1.0.32";
+ public string Version => "1.0.48";
  private ArcadeRuntime? _runtime;
  public void OnLoad() { if (_runtime != null) return; try { _runtime = new ArcadeRuntime(); _runtime.Start(); } catch { OnUnload(); throw; } }
  public void OnUpdate() => _runtime?.Update();

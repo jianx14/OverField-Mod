@@ -1,4 +1,8 @@
-# 本地家园 LocalHomeModule 1.12.0
+# 本地家园 LocalHomeModule 1.13.0
+
+## 1.13.0 本人频道放置
+
+当前游戏家园频道 ID 与角色 UID 相同时，可以使用界面和命令放置家具、编辑布局和运行机关。访问其他频道时，开启本地家园可查看该频道同步的家具和机关，自己的布局留在存档里，回本人频道后自动恢复显示。聊天同步连接断开时，在已确认的本人游戏频道仍可编辑，频道重新连通后自动同步。
 
 ## 1.12.0 同步流量优化
 
@@ -182,7 +186,7 @@ dotnet run --project tools/HomeEditorVerification/HomeEditorVerification.csproj 
 
 面板实际显示、字体、拖拽及鼠标事件需在游戏中验收；静态布局检查不能代替实机验证。
 
-在 `Home_Day_001_Modify` 家园场景中，通过 `IHomeSystem.sys.CreateAndPutDown(info, 0)` 创建本地家具。每个玩家编辑自己的布局，借用宿主 `NetChater.Instance` 现有连接在当前频道广播。双方都需要加载此模块并执行 `lh on`，联网仍使用宿主现有的 net 命令。无需修改中继服务器。
+在 `Home_Day_001_Modify` 家园场景中，通过 `IHomeSystem.sys.CreateAndPutDown(info, 0)` 创建本地家具。玩家在本人频道编辑自己的布局，借用宿主 `NetChater.Instance` 现有连接同步给访客。双方都需要加载此模块并执行 `lh on`，联网仍使用宿主现有的 net 命令。
 
 ## 安装与使用
 

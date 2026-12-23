@@ -87,7 +87,7 @@ public sealed class OFSFClient : IDisposable
             using var doc = await PostAsync("/local/v1/accounts/challenge", new { username, purpose = registering ? "register" : "login" }, timeout.Token, registering).ConfigureAwait(false);
             var root = doc.RootElement;
             string id = Required(root, "challenge_id"), image = Required(root, "image_png");
-            if (!Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{32}\z") || image.Length > 120000 ||
+            if (!Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{1,256}\z") || image.Length > 120000 ||
                 !root.TryGetProperty("expires_in", out var expiry) || !expiry.TryGetInt32(out int seconds) || seconds < 1 || seconds > 120)
                 throw InvalidResponse();
             byte[] png = Convert.FromBase64String(image);
@@ -101,9 +101,22 @@ public sealed class OFSFClient : IDisposable
             if (width < 1 || width > 1024 || height < 1 || height > 256) throw InvalidResponse();
             return new(id, png, "Enter the five digits shown in the image.", seconds);
         }
-        catch (OFSFRegistrationException) { throw; }
+        catch (OFSFRegistrationException ex)
+        {
+            // Keep the UI message safe, but leave a stage/type breadcrumb in the
+            // client log so a failed challenge can be distinguished from TLS,
+            // HTTP refusal, malformed JSON, or invalid PNG data.
+            SafeDiagnostic("[Account] stage=challenge-response error=" + ex.GetType().Name +
+                " hresult=" + ex.HResult.ToString("X8"));
+            throw;
+        }
         catch (Exception ex) when (RegistrationFailure(ex))
-        { throw RegistrationError("OF-SF registration challenge could not be obtained. Check the secure connection and try again."); }
+        {
+            SafeDiagnostic("[Account] stage=challenge-request error=" + ex.GetType().Name +
+                " hresult=" + ex.HResult.ToString("X8") +
+                (ex is SocketException socket ? " socket=" + socket.SocketErrorCode : ""));
+            throw RegistrationError("OF-SF registration challenge could not be obtained. Check the secure connection and try again.");
+        }
     }
 
     /// <summary>Registers the supplied credentials, then atomically creates endpoint-bound account JSON.
@@ -119,7 +132,7 @@ public sealed class OFSFClient : IDisposable
             EnsureMissingAccount();
             ValidateUsername(username);
             if (password == null || password.EnumerateRunes().Count() < 8 || password.EnumerateRunes().Count() > 128 ||
-                !Regex.IsMatch(captchaId ?? "", @"\A[A-Za-z0-9_-]{32}\z") ||
+                !Regex.IsMatch(captchaId ?? "", @"\A[A-Za-z0-9_-]{1,256}\z") ||
                 !Regex.IsMatch(captchaAnswer ?? "", @"\A[2-9]{5}\z"))
                 throw RegistrationError("OF-SF registration requires an 8–128 character password and the five captcha digits.");
             // Fail predictable local storage problems before making a non-idempotent registration request.
@@ -175,7 +188,7 @@ public sealed class OFSFClient : IDisposable
             var payload = new Dictionary<string, string> { ["username"] = username, ["password"] = password };
             if (captchaId != "" || captchaAnswer != "")
             {
-                if (!Regex.IsMatch(captchaId ?? "", @"\A[A-Za-z0-9_-]{32}\z") || !Regex.IsMatch(captchaAnswer ?? "", @"\A[2-9]{5}\z"))
+                if (!Regex.IsMatch(captchaId ?? "", @"\A[A-Za-z0-9_-]{1,256}\z") || !Regex.IsMatch(captchaAnswer ?? "", @"\A[2-9]{5}\z"))
                     throw RegistrationError("OF-SF login requires the five captcha digits.");
                 payload["challenge_id"] = captchaId!; payload["answer"] = captchaAnswer!;
             }

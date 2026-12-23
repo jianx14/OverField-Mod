@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../ArcadeModule/ArcadeRuntime.cs" Link="Production/ArcadeRuntime.cs" />
+    <Compile Include="../../ArcadeModule/DoudizhuWallet.cs" Link="Production/DoudizhuWallet.cs" />
     <Reference Include="Newtonsoft.Json"><HintPath>../../libs/Newtonsoft.Json.dll</HintPath><Private>true</Private></Reference>
   </ItemGroup>
 </Project>

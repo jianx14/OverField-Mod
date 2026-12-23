@@ -1,6 +1,22 @@
 # Arcade 频道游戏协议
 
-当前服务端版本：`1.4.3`（`1.4.3-arcade-avatars`），支持同频道多个独立房间、信标和成员头像。已同步交付目录并重启本机 9000 端口；离线房间回归 66/66、信标协议回归 10/10 通过。1.0.31 模块在单 Unity 客户端加一个合成 TCP 访客下完成成员面板与头像检查 25/25；合成访客使用已知有效头像编号，验证元数据转发及成员行加载。此前真实 TCP 四连接双房间烟测 27/27，单 Unity 客户端加两个合成 TCP 房主的原生选房、开局、结算恢复及面板检查 9/9 通过；尚未完成双 Unity 客户端验证。
+服务端源码版本：`1.4.6`（`1.4.6-doudizhu-seat-balances`）。在 1.4.5 本地欢乐豆、炸弹翻倍及开局最低余额封顶的基础上，允许成员在正常结算后上报已保存的钱包余额，用于各座位余额显示。保留逐成员私有手牌、同频道消失方块多房间、信标和成员头像。实际运行版本须核对启动日志及 DLL 哈希；此前消失方块的单 Unity / 合成 TCP 验证记录见模块说明，尚未完成多 Unity 客户端验证。
+
+## 斗地主扩展
+
+`ARCADE {"channel":"频道","action":"create","gameType":"doudizhu"}` 创建三人房间。省略 `gameType` 仍创建消失方块 `blocks`。快照及房间目录包含 `gameType` 和 `maxPlayers`。斗地主恰好三人才能 start；信标的 beacon/join/leave 请求格式与消失方块相同。
+
+阶段为 `lobby → bidding → playing → finished`，开局后退出/断线变为 `cancelled`。lobby 退出移除本人，房主转交最早剩余玩家并清除信标，空房立即删除。结束/取消最多保留 60 秒，成员可提前 leave。没有 podium 或舞蹈阶段。
+
+所有修改动作均携带 matchId。新增 `bid {value:0..3}`、`play {cards:[牌ID]}`、`pass`。叫分必须是 0 或高于已叫最高分，3 分立即定地主；三人全不叫则重发牌。0..51 的牌点数是 `id/4+3`（3..15，15 为 2），52/53 是小王/大王。发牌使用密码学随机洗牌，不向客户端发送可反推他人手牌的种子。
+
+成员 `arcade.ddz` 包含 `hand,bottom,landlordId,turnId,lastPlayerId,lastCards,bids,bombCount,multiplier,settlementCap,winnerSide,reason,deadlineMs,canPass`；players 含 `id,nick,headId,cardCount,beans`。`beans` 为非负 Int64 或未上报时的 null；客户端请求用 `beanBalance` 上报本人余额，不能替其他连接修改。底牌仅确定地主后公开，hand 永远按接收连接投影为本人的牌。服务端验证手牌唯一性、归属、牌型、大小、轮次和过牌权限。每回合 30 秒到期自动叫 0、可过则过，否则出最低单张。
+
+`lobby` 接受余额更新，start 要求三人余额均为正并冻结 `settlementCap` 为三者最小值；`bidding` / `playing` 忽略后续余额变化。`finished` 重新接受成员上报的本地钱包余额，只更新该连接的 `players[].beans`、递增版本并向本局成员广播，不重算封顶额、不改牌局结果及结束期限。相同余额的重复 snapshot 不产生新版本或广播。服务端只在内存房间保留成员上报值，房间释放或进程重启即丢弃，不建立账号、数据库或服务端钱包文件。服务器不推算其他人的新余额；每位成员在本地落盘后随下一次 snapshot 上报，其他座位展示最近收到的值。
+
+斗地主的创建、加入、信标、叫分、出牌、结束和释放事件只用当前 matchId 的成员连接逐人发送，不经过频道 Broadcast。局外人主动 snapshot 可获取 lobby 公共摘要，摘要不含 players、ddz 或 seed；非 lobby 的指定查询返回 doudizhu_forbidden。普通 rooms 目录只列斗地主 lobby 摘要，消失方块频道广播中的 rooms 仅列消失方块，避免间接推送斗地主变化。
+
+规则及私有广播验证：`dotnet run --project tools/DoudizhuVerification -c Release`。部署后双桌七连接完整局验证：`python tools/doudizhu_tcp_smoke.py --port 9000 --report artifacts/doudizhu-tcp-smoke.json`，使用随机隔离频道。
 
 注意：`-p:SyncServerOutput=false` 仅验证构建，不更新 `server/`。正常构建遇到 DLL 被运行进程占用时，新包保存在 `server/latest/`，必须停服同步并重新启动才会生效。以启动日志中的构建号和 DLL SHA256 核对实际部署，不能仅看源码已更新。
 
@@ -10,7 +26,7 @@
 
 ## 请求和事件
 
-先 HELLO，再 JOIN 聊天频道。频道名大小写不敏感，同一频道允许多个独立 matchId 房间；一个连接一次只参加一个房间。频道成员可查看房间目录、查询指定房间并接收频道内事件；查看不等于参赛。
+先 HELLO，再 JOIN 聊天频道。频道名大小写不敏感，同一频道允许多个独立 matchId 房间；一个连接一次只参加一个房间。消失方块频道成员可查看房间目录、查询指定房间并接收频道内事件；斗地主按上节限制。查看不等于参赛。
 
 ```text
 ARCADE {"id":1,"channel":"general","action":"create"}
@@ -23,7 +39,7 @@ ARCADE {"id":6,"channel":"general","action":"leave","matchId":"服务器生成�
 
 成功返回 `OK {"id":1,"arcade":{...},"rooms":[...],"serverNowMs":...}`；失败返回现有 `ERR {"id":1,"code":"...","msg":"..."}`。create 外的修改动作均必须携带 matchId；snapshot 不带 matchId 时只返回自己的房间或 idle，带 matchId 时查询目标房间，不改变成员关系。
 
-频道广播 `ARCADE_EVENT {"type":"create|join|leave|start|fall|finished|released","arcade":{...}}`，包括请求人自己。每次事件包含变更房间的完整快照，以及频道 rooms[] 目录和 serverNowMs；其他房间的广播不能覆盖自己已加入房间的比赛状态。断线/离开导致的结算也发送 finished。正常十秒颁奖结束发送 released；大厅最后一人离开发送 leave/idle 并立即释放。
+消失方块频道广播 `ARCADE_EVENT {"type":"create|join|leave|start|fall|finished|released","arcade":{...}}`，包括请求人自己。每次事件包含变更房间的完整快照，以及频道 rooms[] 目录和 serverNowMs；其他房间的广播不能覆盖自己已加入房间的比赛状态。断线/离开导致的结算也发送 finished。正常十秒颁奖结束发送 released；大厅最后一人离开发送 leave/idle 并立即释放。以下字段表和场景规则描述消失方块；斗地主字段见上节。
 
 快照字段：
 

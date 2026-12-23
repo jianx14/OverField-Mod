@@ -1,13 +1,26 @@
 # MapHotUpdateModule
 
-地图热更新模块，遵循以下启动规则：
+## Unity 布局导入（v1.1.0）
 
-1. `OnLoad` 不加载地图包，只登记 `-------------------------------------------NPC(Clone)` 下的真实人形 NPC。
-2. 只接受含 Animator、SkinnedMeshRenderer 或 `NPC_` 名称的角色对象；名称包含 item/prop/drop/weapon/物品/道具等的对象会排除。
-3. 启动时按 `manifest.json` 的 `blocked_terrain_names` 禁用旧地形；没有清单时使用 `Terrain`、`TerrainRoot`、`MapTerrain`、`MAP_A_TERRAIN` 四个默认名称。
-4. `map-load` 在主线程启动 AssetBundle 异步准备，先做 SHA-256 校验，再加载 `map_prefab` 到 inactive staging 实例。
-5. 地图实例激活成功后，按 NPC ID 或 Prefab 查找锚点，只迁移可见 NPC；隐藏 NPC 保持原位置和状态，不强制分配锚点。
-6. 迁移失败会销毁 staging 实例并恢复 NPC 原来的位置、旋转和可见状态。
+使用 [Unity 预制体工程说明](<C:/Users/86156/Desktop/工具/mod/artifacts/GamePrefabLibrary/使用说明.md>) 导出游戏清单与布局 JSON。清单的 `layout_file` 指向布局 JSON，支持精确原 Bundle 预制体地址和花园对象层级。模块通过游戏的 YooAsset 包读取本机已有资源，按导出的 TRS 摆放。缺少地址、Bundle 依赖或可见网格时会报告错误并保留当前地图。
+
+游戏退出后，在仓库根目录执行以下命令，将 v1.1.0 安装到本机的 `map_hot_update` 缓存项。
+
+```powershell
+py -3.10 tools/SceneExport/PrefabLibrary/install_layout_module.py 'D:/TapTap/PC Games/176228'
+```
+
+安装会输出备份目录。若要恢复模块版本，在游戏退出后执行同一命令并追加 `--restore '<备份目录>'`。恢复仅修改此地图模块的本地缓存项。安装时启用本地版本选择，避免相同或更早的远程模块覆盖本地版本。
+
+## 旧版独立 AssetBundle 的自动加载
+
+1. 在游戏根目录的 `UserData/MapHotUpdate` 放入运行时地图包和 `manifest.json`。清单的 `target_scene` 固定为 `Home_Day_001_Modify`，省略时使用同一个默认值。
+2. 进入花园，等花园系统和游戏相机就绪后，模块自动读取清单。若配置了 `package_sha256`，后台校验通过后才异步加载 AssetBundle。只有花园是当前活动场景时才会加载或替换地图。
+3. 地图包读完后，模块再次确认花园和相机就绪，再激活地图、迁移可见人形 NPC、配置渲染并隐藏匹配的原场景对象。清单设置 `spawn_on_load: true` 时，还会等本地玩家就绪并前往 `player_spawn` 上方 1 米。执行 `~map rollback` 会恢复自动传送之前的位置。
+4. 每次进入花园自动尝试一次。若文件缺失或加载失败，使用 `~map status` 查看错误，修正后用 `~map replace` 重试。地图已经加载时，手动替换失败会保留现有地图。
+5. 离开花园、卸载模块或执行 `~map rollback` 会取消待激活的地图、卸载当前地图，并恢复仍存在的旧场景对象和已迁移 NPC 的位置。手动回退后，当前这次停留期间暂停自动加载，仍可用 `~map replace` 手动加载。
+
+樱花港清单使用 `compatibility_surfaces: true`。街景材质使用固定日光，保留颜色、贴图、法线、发光与叶片裁切，省去 URP Lit 的运行时光照和实时阴影。此设置适用于樱花港的 Windows Direct3D 11 构建。
 
 ## 打包地图
 
@@ -53,9 +66,9 @@ UserData/MapHotUpdate/test_map_c_city
 
 把结果写入 `manifest.json` 的 `package_sha256`。
 
-## 聊天指令（v1.0.1）
+## 聊天指令
 
-模块热更新到 v1.0.1 后，本地玩家在聊天输入框发送：
+需要手动加载或替换时，在游戏聊天输入框发送：
 
 ```text
 ~map replace
@@ -89,4 +102,4 @@ v1.0.6 在确认游戏为 URP、v1.0.5 城市可见后增加阴影：城市材�
 
 - `map-load`：加载并激活地图
 - `map-status`：输出当前状态
-- `map-rollback`：卸载当前地图
+- `map-rollback`：取消加载、恢复原花园，并暂停本次停留的自动加载

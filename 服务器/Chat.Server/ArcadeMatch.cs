@@ -18,6 +18,8 @@ internal sealed class ArcadeMatch(string channel, string hostId, string nick, in
             ("alive", Alive), ("rank", Rank), ("reason", Reason));
     }
     public string Channel { get; } = channel;
+    public string GameType => "blocks";
+    public int MaxPlayers => ArcadeProtocol.MaxPlayers;
     public string MatchId { get; } = Guid.NewGuid().ToString("N");
     public string HostId { get; private set; } = hostId;
     public string Phase { get; private set; } = "lobby";
@@ -107,9 +109,11 @@ internal sealed class ArcadeMatch(string channel, string hostId, string nick, in
     }
     public JsonValue DirectorySnapshot(long now) => JsonValue.Object(("exists", Phase != "idle"), ("channel", Channel),
         ("matchId", MatchId), ("phase", Phase), ("hostId", HostId),
+        ("gameType", GameType), ("maxPlayers", MaxPlayers),
         ("hostName", Players.FirstOrDefault(p => p.Id == HostId)?.Nick ?? ""),
         ("playerCount", Players.Count), ("version", Version), ("serverNowMs", now), ("beacon", Beacon));
     public JsonValue Snapshot(long now) => JsonValue.Object(("exists", Phase != "idle"), ("channel", Channel), ("matchId", MatchId),
+        ("gameType", GameType), ("maxPlayers", MaxPlayers),
         ("phase", Phase), ("hostId", HostId), ("seed", Seed), ("startAtMs", StartAtMs), ("serverNowMs", now),
         ("podiumUntilMs", PodiumUntilMs), ("version", Version), ("beacon", Beacon),
         ("boardWidth", ArcadeProtocol.BoardWidth), ("blockCount", ArcadeProtocol.BlockCount),

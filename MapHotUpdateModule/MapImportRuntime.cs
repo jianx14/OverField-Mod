@@ -5,9 +5,13 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Il2CppInutan;
 using MelonLoader;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using CharacterMotor = Il2CppKinematicCharacterController.KinematicCharacterMotor;
 
 namespace MapHotUpdateModule;
 
@@ -19,19 +23,32 @@ internal sealed class MapImportRuntime : IDisposable
     private int _terrainMatches;
     private readonly List<(GameObject Object, bool Active)> _disabledTerrain = new();
     private readonly List<NpcRecord> _npcs = new();
-    private readonly MapRenderMaterials _mapMaterials = new();
+    private readonly Dictionary<int, NpcSnapshot> _originalNpcs = new();
+    private MapRenderMaterials _mapMaterials = new();
     private readonly MapShadowLighting _shadowLighting = new();
     private MapManifest? _manifest;
+    private MapManifest? _pendingManifest;
+    private Task<Exception?>? _packageCheck;
+    private CancellationTokenSource? _hashCancellation;
+    private string? _packagePath;
     private GameObject? _activeMap;
     private AssetBundle? _stagedBundle;
     private GameObject? _stagedPrefab;
     private AssetBundleCreateRequest? _bundleLoad;
     private AssetBundleRequest? _prefabLoad;
+    private MapLayoutRuntime? _stagedLayout;
+    private MapLayoutRuntime? _activeLayout;
     private bool _loading;
-    private string _status = "created";
+    private bool _autoAttempted;
+    private bool _drainingBundle;
+    private float _activationDeadline;
+    private PlayerSpawnSnapshot? _positionBeforeFirstSpawn;
+    private bool _restorePlayerRotation;
+    private Scene _garden;
+    private string _status = "waiting_for_garden";
     private string _lastError = "";
 
-    public string Status => $"status={_status}, npcs={_npcs.Count}, migrated={_migrated}, terrain_matches={_terrainMatches}, active_map={_activeMap?.name ?? "none"}, config={Path.Combine(_root, "manifest.json")}, error={_lastError}";
+    public string Status => $"status={_status}, npcs={_npcs.Count}, migrated={_migrated}, terrain_matches={_terrainMatches}, active_map={(_activeMap != null ? _activeMap.name : "none")}, config={Path.Combine(_root, "manifest.json")}, error={_lastError}";
 
     public void Inspect()
     {
@@ -40,7 +57,8 @@ internal sealed class MapImportRuntime : IDisposable
         text.AppendLine("render_pipeline=" + MapRenderMaterials.PipelineDescription);
         var renderers = _activeMap != null ? _activeMap.GetComponentsInChildren<Renderer>(true).ToArray() : Array.Empty<Renderer>();
         var enabled = renderers.Where(r => r.enabled && r.gameObject.activeInHierarchy).ToArray();
-        if (mod.TipMsgCore.i.players.TryGetValue(mod.TipMsgCore.i.mainplayername ?? "", out var player) && player)
+        var tips = mod.TipMsgCore.i;
+        if (tips != null && tips.players.TryGetValue(tips.mainplayername ?? "", out var player) && player)
         {
             text.AppendLine("player_position=" + player.position);
             if (enabled.Length > 0)
@@ -90,13 +108,21 @@ internal sealed class MapImportRuntime : IDisposable
     public void RepairRendering()
     {
         EnsureTargetScene();
+        RepairActiveMapRendering();
+    }
+
+    private void RepairActiveMapRendering(Camera? camera = null)
+    {
         if (_activeMap == null) throw new InvalidOperationException("尚未加载城市模型，请先执行 ~map replace");
-        var camera = Camera.main;
-        if (camera == null || !camera.isActiveAndEnabled || camera.targetTexture != null)
-            camera = Camera.allCameras.FirstOrDefault(c => c.isActiveAndEnabled && c.targetTexture == null && c.cullingMask != 0 && c.cameraType == CameraType.Game);
+        if (_manifest!.UsesLayout)
+        {
+            _diagnosticFrames = 2;
+            return;
+        }
+        camera ??= FindGameCamera();
         if (camera == null) throw new InvalidOperationException("没有找到渲染到屏幕的游戏相机");
         var sceneLayers = Resources.FindObjectsOfTypeAll<MeshRenderer>()
-            .Where(r => r.gameObject.scene == TargetScene && !r.transform.IsChildOf(_activeMap.transform)
+            .Where(r => r.gameObject.scene == _garden && !r.transform.IsChildOf(_activeMap.transform)
                 && (camera.cullingMask & (1 << r.gameObject.layer)) != 0
                 && r.gameObject.layer != LayerMask.NameToLayer("UI") && r.GetComponent<MeshFilter>()?.sharedMesh != null)
             .GroupBy(r => r.gameObject.layer).OrderByDescending(g => g.Count()).ToArray();
@@ -116,7 +142,7 @@ internal sealed class MapImportRuntime : IDisposable
                 renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
             count++;
         }
-        _mapMaterials.Repair(_activeMap);
+        _mapMaterials.Repair(_activeMap, _manifest!.CompatibilitySurfaces);
         _shadowLighting.Configure(_activeMap, camera);
         _diagnosticFrames = 2;
         Entry.Report($"城市渲染层已修正：相机={camera.name}，mask={camera.cullingMask}，layer={layer}({LayerMask.LayerToName(layer)})，渲染器={count}。若仍不可见，请查看自动诊断的视锥和材质信息。");
@@ -128,38 +154,73 @@ internal sealed class MapImportRuntime : IDisposable
         if (_activeMap == null) throw new InvalidOperationException("尚未加载地图，请先执行 ~map replace");
         var anchor = FindDeep(_activeMap.transform, _manifest!.PlayerSpawn);
         if (!anchor) throw new InvalidOperationException("地图缺少玩家出生点: " + _manifest.PlayerSpawn);
-        var motor = mod.TipMsgCore.i.mainplayer;
-        if (!motor) throw new InvalidOperationException("本地玩家未就绪");
-        motor.SetPosition(anchor!.position + Vector3.up);
+        var motor = mod.TipMsgCore.i?.mainplayer;
+        if (motor == null) throw new InvalidOperationException("本地玩家未就绪");
+        MoveToSpawn(motor, anchor!, _manifest.UsesLayout);
         _diagnosticFrames = 2;
-        Entry.Report("已前往地图出生点 " + anchor.position);
+        Entry.Report("已前往地图出生点 " + anchor!.position);
+    }
+
+    private static void MoveToSpawn(CharacterMotor motor, Transform spawn, bool applyRotation)
+    {
+        if (applyRotation) motor.SetPositionAndRotation(spawn.position + Vector3.up, spawn.rotation, true);
+        else motor.SetPosition(spawn.position + Vector3.up);
     }
 
     public void Start()
     {
         Directory.CreateDirectory(_root);
-        _manifest = TryLoadManifest();
-        _status = "ready";
-        Entry.Report("模块已就绪；仅允许在 " + (_manifest?.TargetScene ?? "Home_Day_001_Modify") + " 执行替换/隐藏。");
     }
 
-    private Scene TargetScene => SceneManager.GetSceneByName(_manifest?.TargetScene ?? "Home_Day_001_Modify");
-    private bool InTargetScene => TargetScene.IsValid() && TargetScene.isLoaded;
+    private static Scene TargetScene
+    {
+        get
+        {
+            var scene = SceneManager.GetActiveScene();
+            return scene.IsValid() && scene.isLoaded && scene.name == MapManifest.GardenScene ? scene : default;
+        }
+    }
+
+    private static bool InTargetScene => TargetScene.IsValid();
     private int _diagnosticFrames;
+
+    private static Camera? FindGameCamera()
+    {
+        var camera = Camera.main;
+        return IsGameCamera(camera) ? camera : Camera.allCameras.FirstOrDefault(IsGameCamera);
+    }
+
+    private static bool IsGameCamera(Camera? camera) => camera != null && camera.isActiveAndEnabled &&
+        camera.targetTexture == null && camera.cullingMask != 0 && camera.cameraType == CameraType.Game;
+
+    private void TrackGarden(Scene scene)
+    {
+        if (_garden == scene) return;
+        ReleaseGarden();
+        _garden = scene;
+        _autoAttempted = false;
+        _lastError = "";
+        _status = scene.IsValid() ? "waiting_for_garden_ready" : "waiting_for_garden";
+    }
 
     private void EnsureTargetScene()
     {
-        if (!InTargetScene) throw new InvalidOperationException("目标场景尚未加载: " + (_manifest?.TargetScene ?? "Home_Day_001_Modify") + "；当前活动场景=" + SceneManager.GetActiveScene().name);
+        var scene = TargetScene;
+        TrackGarden(scene);
+        if (!scene.IsValid())
+            throw new InvalidOperationException("请先进入花园 " + MapManifest.GardenScene + "；当前活动场景=" + SceneManager.GetActiveScene().name);
     }
 
     public void Update()
     {
-        if (!InTargetScene)
+        var scene = TargetScene;
+        TrackGarden(scene);
+        if (!scene.IsValid()) return;
+        if (!_autoAttempted && !_drainingBundle && IHomeSystem.sys != null && FindGameCamera() != null)
         {
-            if (_loading) FailLoad(new InvalidOperationException("已离开目标场景，取消加载"));
-            if (_activeMap != null) { UnityEngine.Object.Destroy(_activeMap); _activeMap = null; _shadowLighting.Dispose(); _mapMaterials.Dispose(); _status = "left_target_scene"; }
-            if (_disabledTerrain.Count > 0 || _hiddenNonHumans.Count > 0) RestoreTerrain();
-            return;
+            _autoAttempted = true;
+            try { PrepareLoad(); }
+            catch (Exception ex) { FailLoad(ex); }
         }
         if (_diagnosticFrames > 0 && --_diagnosticFrames == 0)
         {
@@ -169,22 +230,47 @@ internal sealed class MapImportRuntime : IDisposable
         if (!_loading) return;
         try
         {
+            if (_packageCheck != null)
+            {
+                if (!_packageCheck.IsCompleted) return;
+                var error = _packageCheck.GetAwaiter().GetResult();
+                _packageCheck = null;
+                if (error != null) throw error;
+                StartPackageLoad();
+            }
             if (_bundleLoad != null && _bundleLoad.isDone)
             {
                 _stagedBundle = _bundleLoad.assetBundle;
                 _bundleLoad = null;
                 if (_stagedBundle == null) throw new InvalidOperationException("AssetBundle 加载结果为空");
-                if (_manifest == null || string.IsNullOrWhiteSpace(_manifest.MapPrefab))
-                    throw new InvalidOperationException("地图清单未配置 map_prefab");
-                _prefabLoad = _stagedBundle.LoadAssetAsync(_manifest.MapPrefab);
+                _prefabLoad = _stagedBundle.LoadAssetAsync(_pendingManifest!.MapPrefab);
+                if (_prefabLoad == null) throw new InvalidOperationException("地图 prefab 加载请求创建失败");
             }
             if (_prefabLoad != null && _prefabLoad.isDone)
             {
                 var request = _prefabLoad;
                 _prefabLoad = null;
                 _stagedPrefab = request.asset?.TryCast<GameObject>();
-                if (_stagedPrefab == null) throw new InvalidOperationException("地图 prefab 不存在: " + _manifest?.MapPrefab);
-                ActivateStagedMap();
+                if (_stagedPrefab == null) throw new InvalidOperationException("地图 prefab 不存在: " + _pendingManifest?.MapPrefab);
+                _activationDeadline = Time.realtimeSinceStartup + 30f;
+            }
+            if (_stagedLayout != null && !_stagedLayout.IsReady())
+            {
+                if (Time.realtimeSinceStartup >= _activationDeadline) throw new InvalidOperationException("原版 prefab 加载超时");
+                return;
+            }
+            if (_stagedPrefab != null || _stagedLayout != null)
+            {
+                var camera = FindGameCamera();
+                if (IHomeSystem.sys == null || camera == null ||
+                    (_pendingManifest!.SpawnOnLoad && mod.TipMsgCore.i?.mainplayer == null))
+                {
+                    _status = "waiting_for_activation";
+                    if (Time.realtimeSinceStartup >= _activationDeadline)
+                        throw new InvalidOperationException("花园、游戏相机或本地玩家未就绪，请在花园内执行 ~map replace 重试");
+                    return;
+                }
+                ActivateStagedMap(camera);
             }
         }
         catch (Exception ex)
@@ -195,81 +281,197 @@ internal sealed class MapImportRuntime : IDisposable
 
     public void BeginLoad()
     {
-        if (_loading) throw new InvalidOperationException("地图正在加载");
-        _manifest = TryLoadManifest() ?? throw new InvalidOperationException("缺少 UserData/MapHotUpdate/manifest.json");
         EnsureTargetScene();
-        if (string.IsNullOrWhiteSpace(_manifest.PackageFile)) throw new InvalidOperationException("地图清单未配置 package_file");
-        var packagePath = Path.IsPathRooted(_manifest.PackageFile) ? _manifest.PackageFile : Path.Combine(_root, _manifest.PackageFile);
-        if (!File.Exists(packagePath)) throw new FileNotFoundException("地图包不存在", packagePath);
-        if (!string.IsNullOrWhiteSpace(_manifest.PackageSha256)) VerifySha256(packagePath, _manifest.PackageSha256);
-        CaptureHumanNpcs(_manifest.NpcParent);
-        _loading = true;
-        _status = "staging";
-        _lastError = "";
-        try
-        {
-            _bundleLoad = AssetBundle.LoadFromFileAsync(packagePath);
-            if (_bundleLoad == null) throw new InvalidOperationException("地图包加载请求创建失败");
-        }
+        if (_loading || _drainingBundle) throw new InvalidOperationException("地图正在加载或清理，请稍后重试");
+        _autoAttempted = true;
+        try { PrepareLoad(); }
         catch (Exception ex)
         {
-            FailLoad(ex);
+            RecordLoadFailure(ex);
             throw;
         }
-        MelonLogger.Msg($"[MapHotUpdate] 开始后台准备地图 {_manifest.MapId} v{_manifest.Version}");
+    }
+
+    private void PrepareLoad()
+    {
+        var manifest = MapManifest.Load(Path.Combine(_root, "manifest.json"));
+        if (!manifest.UsesLayout && string.IsNullOrWhiteSpace(manifest.PackageFile)) throw new InvalidOperationException("地图清单未配置 package_file 或 layout_file");
+        if (!manifest.UsesLayout && string.IsNullOrWhiteSpace(manifest.MapPrefab)) throw new InvalidOperationException("地图清单未配置 map_prefab");
+        var file = manifest.UsesLayout ? manifest.LayoutFile : manifest.PackageFile;
+        var packagePath = Path.IsPathRooted(file) ? file : Path.Combine(_root, file);
+        if (!File.Exists(packagePath)) throw new FileNotFoundException("地图文件不存在: " + packagePath);
+        _pendingManifest = manifest;
+        _packagePath = packagePath;
+        _loading = true;
+        _lastError = "";
+        _status = "verifying";
+        if (string.IsNullOrWhiteSpace(manifest.PackageSha256)) StartPackageLoad();
+        else
+        {
+            _hashCancellation = new CancellationTokenSource();
+            var token = _hashCancellation.Token;
+            _packageCheck = Task.Run(() => CheckPackage(packagePath, manifest.PackageSha256, token));
+        }
+        MelonLogger.Msg($"[MapHotUpdate] 开始后台准备花园地图 {manifest.MapId} v{manifest.Version}");
+    }
+
+    private void StartPackageLoad()
+    {
+        if (_pendingManifest!.UsesLayout)
+        {
+            _stagedLayout = new MapLayoutRuntime(MapLayout.Load(_packagePath!));
+            _stagedLayout.StartPrefabLoads();
+            _activationDeadline = Time.realtimeSinceStartup + 30f;
+        }
+        else
+        {
+            _bundleLoad = AssetBundle.LoadFromFileAsync(_packagePath!);
+            if (_bundleLoad == null) throw new InvalidOperationException("地图包加载请求创建失败");
+        }
+        _status = "staging";
     }
 
     public void Rollback()
     {
-        if (_loading) { CleanupStaging(); _status = "rollback_loading"; return; }
-        if (_activeMap != null) { UnityEngine.Object.Destroy(_activeMap); _activeMap = null; _shadowLighting.Dispose(); _mapMaterials.Dispose(); }
-        RestoreTerrain();
+        TrackGarden(TargetScene);
+        if (!_garden.IsValid()) return;
+        _autoAttempted = true;
+        var position = _positionBeforeFirstSpawn;
+        var restoreRotation = _restorePlayerRotation;
+        ReleaseGarden();
+        RestorePlayerPosition(position, restoreRotation);
+        _lastError = "";
         _status = "rolled_back";
-        MelonLogger.Msg("[MapHotUpdate] 已回退并卸载当前地图");
+        Entry.Report("已回退并恢复原花园。本次停留已暂停自动加载，可执行 ~map replace 重新加载");
     }
 
-    private void ActivateStagedMap()
+    private static void RestorePlayerPosition(PlayerSpawnSnapshot? snapshot, bool restoreRotation)
     {
-        if (_stagedPrefab == null) throw new InvalidOperationException("没有待激活地图");
-        var instance = UnityEngine.Object.Instantiate(_stagedPrefab);
-        instance.name = $"MapRuntime_{_manifest!.MapId}_{_manifest.Version}";
-        instance.SetActive(false);
-        SceneManager.MoveGameObjectToScene(instance, TargetScene);
-        var previous = _activeMap;
-        var snapshots = _npcs.Select(n => n.Save()).ToList();
+        if (snapshot is not { } state) return;
         try
         {
-            instance.SetActive(true);
-            MigrateVisibleHumans(instance.transform);
+            var current = mod.TipMsgCore.i?.mainplayer;
+            if (current != null && current == state.Motor)
+            {
+                if (restoreRotation) current.SetPositionAndRotation(state.Position, state.Rotation, true);
+                else current.SetPosition(state.Position);
+            }
+        }
+        catch (Exception ex) { MelonLogger.Warning("[MapHotUpdate] 恢复玩家位置失败: " + ex.Message); }
+    }
+
+    private void ActivateStagedMap(Camera camera)
+    {
+        if (_stagedPrefab == null && _stagedLayout == null) throw new InvalidOperationException("没有待激活地图");
+        var manifest = _pendingManifest!;
+        var previous = _activeMap;
+        var previousLayout = _activeLayout;
+        var previousManifest = _manifest;
+        var previousNpcs = _npcs.ToArray();
+        var previousMaterials = _mapMaterials;
+        var previousMigrated = _migrated;
+        var previousTerrainMatches = _terrainMatches;
+        var previousTerrain = _disabledTerrain.ToArray();
+        var previousHidden = _hiddenNonHumans.ToArray();
+        bool visibilityChanged = false;
+        var movedNpcs = new Dictionary<int, NpcSnapshot>();
+        PlayerSpawnSnapshot? previousPlayerPosition = null;
+        GameObject? instance = null;
+        GameObject? stagingRoot = new GameObject("MapRuntime_Staging");
+        stagingRoot.SetActive(false);
+        try
+        {
+            SceneManager.MoveGameObjectToScene(stagingRoot, _garden);
+            if (_stagedLayout != null)
+            {
+                instance = stagingRoot;
+                stagingRoot = null;
+                _stagedLayout.Populate(instance, _garden, previous);
+            }
+            else
+            {
+                instance = UnityEngine.Object.Instantiate(_stagedPrefab!, stagingRoot.transform, false);
+                instance.SetActive(false);
+                instance.transform.SetParent(null, true);
+                SceneManager.MoveGameObjectToScene(instance, _garden);
+            }
+            instance.name = $"MapRuntime_{manifest.MapId}_{manifest.Version}";
+            var spawn = manifest.SpawnOnLoad ? FindDeep(instance.transform, manifest.PlayerSpawn) : null;
+            if (manifest.SpawnOnLoad && spawn == null)
+                throw new InvalidOperationException("地图缺少玩家出生点: " + manifest.PlayerSpawn);
+            _manifest = manifest;
+            _mapMaterials = new MapRenderMaterials();
             _activeMap = instance;
-            // Resolve camera and material compatibility before hiding the original world.
-            RepairRendering();
-            DisableConfiguredTerrain(_manifest.BlockedTerrainNames);
-            HideNonHumanNpcs();
+            CaptureHumanNpcs(manifest.NpcParent);
+            instance.SetActive(true);
+            MigrateVisibleHumans(instance.transform, movedNpcs);
+            // Resolve material compatibility before hiding the original world.
+            if (!manifest.UsesLayout) RepairActiveMapRendering(camera);
+            visibilityChanged = true;
+            RestoreVisibility(_disabledTerrain);
+            RestoreVisibility(_hiddenNonHumans);
+            DisableConfiguredTerrain(manifest.BlockedTerrainNames, previousMap: previous);
+            if (ShouldHideNonHumans(manifest)) HideNonHumanNpcs();
+            if (spawn != null)
+            {
+                var motor = mod.TipMsgCore.i?.mainplayer;
+                if (motor == null) throw new InvalidOperationException("本地玩家未就绪");
+                previousPlayerPosition = new PlayerSpawnSnapshot(motor, motor.transform.position, motor.transform.rotation);
+                MoveToSpawn(motor, spawn, manifest.UsesLayout);
+            }
             var visible = instance.GetComponentsInChildren<Renderer>(false).Count(r => r.enabled);
-            CleanupStaging();
+            if (manifest.UsesLayout) _shadowLighting.Dispose();
+            _activeLayout = _stagedLayout;
+            _stagedLayout = null;
+            CleanupStaging(keepAssets: true);
+            foreach (var moved in movedNpcs) _originalNpcs.TryAdd(moved.Key, moved.Value);
             _status = "active";
             _diagnosticFrames = 2;
-            if (previous != null) UnityEngine.Object.Destroy(previous);
-            Entry.Report($"地图已加载：{instance.name}；启用渲染器={visible}，NPC迁移={_migrated}，旧地形匹配={_terrainMatches}。玩家位置未改变。");
-            if (_terrainMatches == 0) Entry.Report("未匹配到旧地形！原场景仍显示，请执行 ~map inspect 检查真实地形名称。");
+            DestroyMap(previous);
+            previousLayout?.Dispose();
+            previousMaterials.Dispose();
+            _positionBeforeFirstSpawn ??= previousPlayerPosition;
+            _restorePlayerRotation |= manifest.UsesLayout && previousPlayerPosition != null;
+            var spawnMessage = spawn != null ? $"已前往出生点 {spawn.position}。" : "玩家位置未改变。";
+            Entry.Report($"地图已加载：{instance.name}；启用渲染器={visible}，NPC迁移={_migrated}，旧地形匹配={_terrainMatches}。{spawnMessage}");
+            if (_terrainMatches == 0 && (!manifest.UsesLayout || manifest.BlockedTerrainNames.Count > 0))
+                Entry.Report("未匹配到旧地形！原场景仍显示，请执行 ~map inspect 检查真实地形名称。");
         }
         catch
         {
-            foreach (var snapshot in snapshots) snapshot.Restore();
-            _activeMap = previous;
-            _shadowLighting.Dispose();
-            if (previous != null)
+            foreach (var snapshot in movedNpcs.Values) snapshot.Restore();
+            if (visibilityChanged)
             {
-                try { RepairRendering(); }
-                catch (Exception restoreError) { Entry.Report("恢复上张地图光照失败: " + restoreError.Message); }
+                RestoreVisibility(_disabledTerrain);
+                RestoreVisibility(_hiddenNonHumans);
+                ReapplyVisibility(_disabledTerrain, previousTerrain);
+                ReapplyVisibility(_hiddenNonHumans, previousHidden);
             }
-            UnityEngine.Object.Destroy(instance);
+            RestorePlayerPosition(previousPlayerPosition, manifest.UsesLayout);
+            _activeMap = previous;
+            _manifest = previousManifest;
+            _npcs.Clear();
+            _npcs.AddRange(previousNpcs);
+            _migrated = previousMigrated;
+            _terrainMatches = previousTerrainMatches;
+            if (!ReferenceEquals(_mapMaterials, previousMaterials))
+            {
+                _mapMaterials.Dispose();
+                _mapMaterials = previousMaterials;
+                _shadowLighting.Dispose();
+                if (previous != null && previousManifest?.UsesLayout != true)
+                {
+                    try { RepairActiveMapRendering(); }
+                    catch (Exception restoreError) { Entry.Report("恢复上张地图光照失败: " + restoreError.Message); }
+                }
+            }
+            DestroyMap(instance);
             throw;
         }
+        finally { if (stagingRoot != null) UnityEngine.Object.Destroy(stagingRoot); }
     }
 
-    private void MigrateVisibleHumans(Transform mapRoot)
+    private void MigrateVisibleHumans(Transform mapRoot, Dictionary<int, NpcSnapshot> movedNpcs)
     {
         _migrated = 0;
         foreach (var npc in _npcs)
@@ -279,8 +481,8 @@ internal sealed class MapImportRuntime : IDisposable
             if (string.IsNullOrWhiteSpace(anchorName)) continue;
             var anchor = FindDeep(mapRoot, anchorName);
             if (anchor == null) throw new InvalidOperationException($"NPC {npc.Key} 的目标锚点不存在: {anchorName}");
-            var target = anchor;
-            npc.Root.SetPositionAndRotation(target.position, target.rotation);
+            movedNpcs.TryAdd(npc.Root.GetInstanceID(), npc.Save());
+            npc.Root.SetPositionAndRotation(anchor.position, anchor.rotation);
             _migrated++;
         }
     }
@@ -294,7 +496,7 @@ internal sealed class MapImportRuntime : IDisposable
     private void CaptureHumanNpcs(string parentName)
     {
         _npcs.Clear();
-        var parent = Resources.FindObjectsOfTypeAll<GameObject>().FirstOrDefault(o => o.scene.IsValid() && o.scene.name == (_manifest?.TargetScene ?? "Home_Day_001_Modify") && o.name == parentName);
+        var parent = Resources.FindObjectsOfTypeAll<GameObject>().FirstOrDefault(o => o.scene == _garden && o.name == parentName);
         if (parent == null) { _status = "npc_parent_waiting"; MelonLogger.Warning("[MapHotUpdate] 未找到 NPC 父对象: " + parentName); return; }
         // IL2CPP 的 Transform 枚举器返回 Il2CppSystem.Object；直接使用
         // `foreach (Transform child in parent.transform)` 会在部分版本中触发
@@ -334,18 +536,20 @@ internal sealed class MapImportRuntime : IDisposable
     private string NormalizePrefab(string name) => NpcIdentity.Normalize(name,
         (_manifest?.HumanNpcPrefabs ?? new List<string>()).Concat(_manifest?.AnchorByPrefab.Keys.AsEnumerable() ?? Enumerable.Empty<string>()));
 
-    private void DisableConfiguredTerrain(List<string>? names)
+    private void DisableConfiguredTerrain(List<string>? names, GameObject? previousMap = null)
     {
         _terrainMatches = 0;
         if (names == null || names.Count == 0) return;
         var objects = Resources.FindObjectsOfTypeAll<GameObject>();
-        var npcParent = objects.FirstOrDefault(o => o.scene.IsValid() && o.scene.name == (_manifest?.TargetScene ?? "Home_Day_001_Modify") && o.name == (_manifest?.NpcParent ?? DefaultNpcParent));
+        var npcParent = objects.FirstOrDefault(o => o.scene == _garden && o.name == (_manifest?.NpcParent ?? DefaultNpcParent));
+        var tips = mod.TipMsgCore.i;
         foreach (var go in objects)
         {
-            if (!go.scene.IsValid() || go.scene.name != (_manifest?.TargetScene ?? "Home_Day_001_Modify") || !names.Any(n => MatchesObject(go.transform, n))) continue;
-            if ((_activeMap != null && (go == _activeMap || _activeMap.transform.IsChildOf(go.transform) || go.transform.IsChildOf(_activeMap.transform))) ||
+            if (go.scene != _garden || !names.Any(n => MatchesObject(go.transform, n))) continue;
+            if ((previousMap != null && (go == previousMap || go.transform.IsChildOf(previousMap.transform))) ||
+                (_activeMap != null && (go == _activeMap || _activeMap.transform.IsChildOf(go.transform) || go.transform.IsChildOf(_activeMap.transform))) ||
                 (npcParent != null && (go == npcParent || npcParent.transform.IsChildOf(go.transform) || go.transform.IsChildOf(npcParent.transform))) ||
-                mod.TipMsgCore.i.players.Values.Any(p => p && (p == go.transform || p.IsChildOf(go.transform) || go.transform.IsChildOf(p))))
+                tips?.players.Values.Any(p => p && (p == go.transform || p.IsChildOf(go.transform) || go.transform.IsChildOf(p))) == true)
             {
                 MelonLogger.Warning("[MapHotUpdate] 拒绝禁用含NPC/玩家/新地图的节点: " + go.name);
                 continue;
@@ -359,19 +563,26 @@ internal sealed class MapImportRuntime : IDisposable
 
     public void HideConfigured()
     {
-        if (_loading) throw new InvalidOperationException("地图正在加载，请等待完成后再隐藏");
-        _manifest = MapManifest.Load(Path.Combine(_root, "manifest.json"));
         EnsureTargetScene();
-        DisableConfiguredTerrain(_manifest.BlockedTerrainNames);
-        HideNonHumanNpcs();
+        if (_loading) throw new InvalidOperationException("地图正在加载，请等待完成后再隐藏");
+        var previousManifest = _manifest;
+        _manifest = MapManifest.Load(Path.Combine(_root, "manifest.json"));
+        try
+        {
+            DisableConfiguredTerrain(_manifest.BlockedTerrainNames);
+            if (ShouldHideNonHumans(_manifest)) HideNonHumanNpcs();
+        }
+        finally { _manifest = previousManifest; }
         Entry.Report($"已隐藏旧场景：匹配={_terrainMatches}，非人物NPC隐藏={_hiddenNonHumans.Count}");
     }
 
     private readonly List<(GameObject Object, bool Active)> _hiddenNonHumans = new();
 
+    private static bool ShouldHideNonHumans(MapManifest manifest) => manifest.HideNonHumanNpcs ?? !manifest.UsesLayout;
+
     private void HideNonHumanNpcs()
     {
-        var parent = Resources.FindObjectsOfTypeAll<GameObject>().FirstOrDefault(o => o.scene.IsValid() && o.scene.name == (_manifest?.TargetScene ?? "Home_Day_001_Modify") && o.name == (_manifest?.NpcParent ?? DefaultNpcParent));
+        var parent = Resources.FindObjectsOfTypeAll<GameObject>().FirstOrDefault(o => o.scene == _garden && o.name == (_manifest?.NpcParent ?? DefaultNpcParent));
         if (parent == null) return;
         for (var i = 0; i < parent.transform.childCount; i++)
         {
@@ -386,6 +597,8 @@ internal sealed class MapImportRuntime : IDisposable
     private static bool MatchesObject(Transform target, string nameOrPath)
     {
         if (string.IsNullOrWhiteSpace(nameOrPath)) return false;
+        if (nameOrPath.StartsWith("/", StringComparison.Ordinal))
+            return target.parent == null && target.name == nameOrPath.Substring(1);
         if (!nameOrPath.Contains('/')) return target.name == nameOrPath;
         var parts = nameOrPath.Split('/');
         Transform? current = target;
@@ -397,42 +610,102 @@ internal sealed class MapImportRuntime : IDisposable
         return true;
     }
 
-    private void RestoreTerrain()
+    private static void RestoreVisibility(List<(GameObject Object, bool Active)> states)
     {
-        foreach (var saved in _disabledTerrain) if (saved.Object) saved.Object.SetActive(saved.Active);
-        _disabledTerrain.Clear();
-        foreach (var saved in _hiddenNonHumans) if (saved.Object) saved.Object.SetActive(saved.Active);
-        _hiddenNonHumans.Clear();
+        // Undo changes in reverse order.
+        for (var i = states.Count - 1; i >= 0; i--)
+        {
+            var saved = states[i];
+            if (saved.Object) saved.Object.SetActive(saved.Active);
+        }
+        states.Clear();
     }
 
-    private MapManifest? TryLoadManifest()
+    private static void ReapplyVisibility(List<(GameObject Object, bool Active)> states,
+        (GameObject Object, bool Active)[] previous)
     {
-        var path = Path.Combine(_root, "manifest.json");
-        try { return File.Exists(path) ? MapManifest.Load(path) : null; }
-        catch (Exception ex) { _lastError = ex.Message; MelonLogger.Warning("[MapHotUpdate] 清单读取失败: " + ex.Message); return null; }
+        foreach (var saved in previous)
+        {
+            if (!saved.Object) continue;
+            states.Add(saved);
+            saved.Object.SetActive(false);
+        }
     }
 
-    private static void VerifySha256(string path, string expected)
+    private static Exception? CheckPackage(string path, string expected, CancellationToken cancellation)
     {
-        using var stream = File.OpenRead(path);
-        var actual = Convert.ToHexString(SHA256.Create().ComputeHash(stream));
-        if (!actual.Equals(expected.Trim(), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"地图包 SHA-256 校验失败，期望 {expected}，实际 {actual}");
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = new byte[128 * 1024];
+            int count;
+            while (!cancellation.IsCancellationRequested && (count = stream.Read(buffer, 0, buffer.Length)) != 0)
+                hash.AppendData(buffer, 0, count);
+            cancellation.ThrowIfCancellationRequested();
+            var actual = Convert.ToHexString(hash.GetHashAndReset());
+            return actual.Equals(expected.Trim(), StringComparison.OrdinalIgnoreCase) ? null :
+                new InvalidDataException($"地图包 SHA-256 校验失败，期望 {expected}，实际 {actual}");
+        }
+        catch (Exception ex) { return ex; }
+    }
+
+    private void RecordLoadFailure(Exception ex)
+    {
+        CleanupStaging();
+        _lastError = ex.Message;
+        _status = "failed";
+        MelonLogger.Warning("[MapHotUpdate] 地图导入失败: " + ex);
     }
 
     private void FailLoad(Exception ex)
     {
-        _lastError = ex.Message; _status = "failed"; MelonLogger.Error("[MapHotUpdate] 地图导入失败: " + ex);
+        RecordLoadFailure(ex);
         Entry.Report("地图导入失败: " + ex.Message);
-        CleanupStaging();
     }
 
-    private void CleanupStaging(bool clearLoading = true)
+    private void CleanupStaging(bool keepAssets = false)
     {
-        if (_stagedPrefab) _stagedPrefab = null;
-        if (_stagedBundle != null) { _stagedBundle.Unload(false); _stagedBundle = null; }
-        _bundleLoad = null; _prefabLoad = null;
-        if (clearLoading) _loading = false;
+        _stagedLayout?.Dispose();
+        _stagedLayout = null;
+        var bundle = _stagedBundle;
+        var bundleLoad = _bundleLoad;
+        var prefabLoad = _prefabLoad;
+        _stagedPrefab = null;
+        _stagedBundle = null;
+        _bundleLoad = null;
+        _prefabLoad = null;
+        _hashCancellation?.Cancel();
+        _hashCancellation?.Dispose();
+        _hashCancellation = null;
+        _packageCheck = null;
+        _pendingManifest = null;
+        _packagePath = null;
+        _loading = false;
+        if (bundleLoad != null || prefabLoad != null)
+        {
+            // Unity does not expose cancellation for these requests. Drain on the main thread,
+            // even after module unload, without letting an obsolete result activate a map.
+            _drainingBundle = true;
+            MelonCoroutines.Start(DrainBundle(bundle, bundleLoad, prefabLoad));
+        }
+        else if (bundle != null) bundle.Unload(!keepAssets);
+    }
+
+    private IEnumerator DrainBundle(AssetBundle? bundle, AssetBundleCreateRequest? bundleLoad, AssetBundleRequest? prefabLoad)
+    {
+        try
+        {
+            if (bundleLoad != null)
+            {
+                while (!bundleLoad.isDone) yield return null;
+                bundle = bundleLoad.assetBundle;
+            }
+            if (prefabLoad != null)
+                while (!prefabLoad.isDone) yield return null;
+            if (bundle != null) bundle.Unload(true);
+        }
+        finally { _drainingBundle = false; }
     }
 
     private static Transform? FindDeep(Transform root, string path)
@@ -443,25 +716,47 @@ internal sealed class MapImportRuntime : IDisposable
         return null;
     }
 
-    public void Dispose()
+    private static void DestroyMap(GameObject? map)
+    {
+        if (map == null) return;
+        map.SetActive(false);
+        UnityEngine.Object.Destroy(map);
+    }
+
+    private void ReleaseGarden()
     {
         CleanupStaging();
-        _shadowLighting.Dispose(); _mapMaterials.Dispose();
-        if (_activeMap != null) { UnityEngine.Object.Destroy(_activeMap); _activeMap = null; _shadowLighting.Dispose(); _mapMaterials.Dispose(); }
-        RestoreTerrain();
+        _shadowLighting.Dispose();
+        DestroyMap(_activeMap);
+        _activeMap = null;
+        _activeLayout?.Dispose();
+        _activeLayout = null;
+        _mapMaterials.Dispose();
+        foreach (var snapshot in _originalNpcs.Values) snapshot.Restore();
+        _originalNpcs.Clear();
+        RestoreVisibility(_disabledTerrain);
+        RestoreVisibility(_hiddenNonHumans);
         _npcs.Clear();
+        _manifest = null;
+        _positionBeforeFirstSpawn = null;
+        _restorePlayerRotation = false;
+        _diagnosticFrames = _migrated = _terrainMatches = 0;
     }
+
+    public void Dispose() => ReleaseGarden();
+
+    private readonly record struct PlayerSpawnSnapshot(CharacterMotor Motor, Vector3 Position, Quaternion Rotation);
 
     private sealed class NpcRecord
     {
         public readonly Transform Root; public readonly string Key; public readonly string Prefab;
         public NpcRecord(Transform root, string key, string prefab) { Root = root; Key = key; Prefab = prefab; }
-        public NpcSnapshot Save() => new(Root, Root.position, Root.rotation, Root.gameObject.activeSelf);
+        public NpcSnapshot Save() => new(Root, Root.position, Root.rotation);
     }
     private readonly struct NpcSnapshot
     {
-        private readonly Transform _root; private readonly Vector3 _position; private readonly Quaternion _rotation; private readonly bool _active;
-        public NpcSnapshot(Transform root, Vector3 position, Quaternion rotation, bool active) { _root = root; _position = position; _rotation = rotation; _active = active; }
-        public void Restore() { if (!_root) return; _root.SetPositionAndRotation(_position, _rotation); _root.gameObject.SetActive(_active); }
+        private readonly Transform _root; private readonly Vector3 _position; private readonly Quaternion _rotation;
+        public NpcSnapshot(Transform root, Vector3 position, Quaternion rotation) { _root = root; _position = position; _rotation = rotation; }
+        public void Restore() { if (_root) _root.SetPositionAndRotation(_position, _rotation); }
     }
 }

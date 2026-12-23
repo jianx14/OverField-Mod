@@ -14,6 +14,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<Compile Include="..\shared\ServerTraffic\TrafficLog.cs" Link="TrafficLog.cs" />
 		<Compile Include="..\服务器\Chat.Protocol\EmojiValidation.cs" Link="EmojiValidation.cs" />
 	</ItemGroup>
 </Project>

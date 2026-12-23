@@ -1,4 +1,4 @@
-﻿
+
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.14.36811.4
@@ -32,6 +32,8 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "EmojiModule", "..\EmojiModule\EmojiModule.csproj", "{3EE5A617-2A4B-4D18-93D7-2C26F63ECCCF}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ArcadeModule", "..\ArcadeModule\ArcadeModule.csproj", "{972919DF-46DE-C726-8585-08DA2099ED7A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ActionHotUpdateModule", "..\ActionHotUpdateModule\ActionHotUpdateModule.csproj", "{7F95CA6A-8F74-477E-8D14-DE2B5D386726}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -223,6 +225,18 @@ Global
 		{972919DF-46DE-C726-8585-08DA2099ED7A}.Release|x64.Build.0 = Release|Any CPU
 		{972919DF-46DE-C726-8585-08DA2099ED7A}.Release|x86.ActiveCfg = Release|Any CPU
 		{972919DF-46DE-C726-8585-08DA2099ED7A}.Release|x86.Build.0 = Release|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Debug|x64.Build.0 = Debug|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Debug|x86.Build.0 = Debug|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Release|x64.ActiveCfg = Release|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Release|x64.Build.0 = Release|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Release|x86.ActiveCfg = Release|Any CPU
+		{7F95CA6A-8F74-477E-8D14-DE2B5D386726}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

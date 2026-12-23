@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssetStudioDir>../../../ModelExport/Offline/bin/Release/net6.0</AssetStudioDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="AssetStudio" HintPath="$(AssetStudioDir)/AssetStudio.dll" />
+    <Reference Include="K4os.Compression.LZ4" HintPath="$(AssetStudioDir)/K4os.Compression.LZ4.dll" />
+  </ItemGroup>
+</Project>

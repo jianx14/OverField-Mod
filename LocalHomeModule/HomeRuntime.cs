@@ -23,7 +23,10 @@ internal sealed partial class HomeRuntime : IDisposable
     private const string LocalOwner="\0";
     private HomeSystem? home;
     private int scene=-1, revision=-1;
+    private long characterUid;
     private string character="", room="";
+    // Sampled on the Unity thread; Publish also checks the host connection and channel revision.
+    private volatile string placementChannel="";
     private volatile bool enabled, disposed;
     private bool online, dirty;
     private int createBudget;
@@ -31,7 +34,8 @@ internal sealed partial class HomeRuntime : IDisposable
     private bool requestPeers, sendingObserved=true, forceSnapshot=true;
     private Placement[] published=Array.Empty<Placement>(), inFlight=Array.Empty<Placement>();
     private string publishedBatch="", inFlightBatch="";
-    private int syncGeneration, inFlightGeneration,subscriptionEpoch;
+    private int syncGeneration, inFlightGeneration;
+    private volatile int subscriptionEpoch;
     private bool snapshotResponsePending;
     private DateTime snapshotResponseAt,lastSnapshotResponse;
     private void QueueSnapshotResponse()
@@ -76,9 +80,35 @@ internal sealed partial class HomeRuntime : IDisposable
     internal string EditorIdentity => character+":"+selectionEpoch;
     internal bool Enabled => enabled;
     internal bool Available => InHome && !string.IsNullOrEmpty(TipMsgCore.i.mainplayername);
+    private const string OwnChannelRequired="仅能在与角色 UID 相同的频道放置和编辑";
+    private static long PlayerUid(string name)
+    {
+        if(string.IsNullOrEmpty(name)) return 0;
+        var system=PlayerSystem.Instance;
+        long uid=system?.MainPlayerID ?? 0;
+        var players=system?.PlayerEntities;
+        return uid>0 && players!=null && players.TryGetValue(uid,out var player) && player?.PlayerModel?.NickName==name ? uid : 0;
+    }
+    private static bool IsOwnChannel(HomeSystem? current,long uid) => current!=null && uid>0 && current.channelId==uid;
+    internal bool CanEdit
+    {
+        get
+        {
+            if(!enabled || !Available || home!=IHomeSystem.sys || scene!=SceneManager.GetActiveScene().handle || character!=TipMsgCore.i.mainplayername) return false;
+            long uid=PlayerUid(character);
+            return uid==characterUid && IsOwnChannel(home,uid);
+        }
+    }
+    private void RequireOwnChannel()
+    {
+        if(!Available || !enabled) throw new InvalidOperationException("请先进入家园并开启本地家园");
+        if(!CanEdit) throw new InvalidOperationException(OwnChannelRequired);
+    }
     internal Placement[] Items => local.Values.OrderBy(p=>p.Id).ToArray();
     internal string Notice { get; private set; } = "点击开启，读取本地布局";
-    internal string Status => !Available ? "请先进入家园" : (enabled ? "已开启" : "已关闭") + " · " + local.Count + " 件 · " + (net.ChannelReady ? "频道已连接" : "离线编辑") + " · 远端 " + peers.Count + " 人";
+    internal string Status => !Available ? "请先进入家园" : !enabled ? "已关闭" : placementChannel.Length>0
+        ? "本人频道 · "+local.Count+" 件 · "+(online?"同步已连接":"同步未连接")
+        : characterUid>0 ? "访客模式 · 放置请进入频道 "+characterUid.ToString(CultureInfo.InvariantCulture) : "访客模式 · 等待角色 UID";
     internal void Execute(params string[] args)
     {
         try
@@ -94,20 +124,33 @@ internal sealed partial class HomeRuntime : IDisposable
     {
         if(disposed) return;
         string who=TipMsgCore.i.mainplayername ?? "";
+        long uid=PlayerUid(who);
         int currentScene=SceneManager.GetActiveScene().handle;
         var current=InHome ? IHomeSystem.sys : null;
         string channel=net.DesiredChannel;
-        if(home != current || scene!=currentScene || character!=who)
+        bool characterChanged=character!=who || (uid>0 && characterUid>0 && characterUid!=uid);
+        if(home!=current || scene!=currentScene || characterChanged)
         {
-            if(home!=null && enabled && (current==null || character!=who)) Withdraw();
+            if(home!=null && enabled && (current==null || characterChanged)) Withdraw();
+            placementChannel="";
             ClearVisuals(); peers.Clear(); home=current; scene=currentScene;
             ClearMechanisms();
-            if(character!=who) { character=who; local.Clear(); enabled=false; ResetEditor(); ClearMechanisms(true); }
+            if(characterChanged) { character=who; characterUid=0; local.Clear(); enabled=false; ResetEditor(); ClearMechanisms(true); }
             ResetSync(); MarkDirty(); online=false;
         }
-        if(revision!=net.ChannelRevision || room!=channel || (online && !net.ChannelReady))
+        if(uid>0) characterUid=uid;
+        long currentChannelId=current?.channelId ?? 0;
+        bool channelReady=net.ChannelReady && currentChannelId>0 && currentChannelId.ToString(CultureInfo.InvariantCulture)==channel;
+        if(revision!=net.ChannelRevision || room!=channel || (online && !channelReady))
         {
             revision=net.ChannelRevision; room=channel; peers.Clear(); remoteMechanisms.Clear(); mechanismChunks.Clear(); mechanismRecovery.Clear(); mechanismBaselineRevision=0; ForceMechanismSnapshot(); RemoveRemote(); online=false; ResetSync();
+        }
+        string ownChannel=enabled && IsOwnChannel(current,uid) ? uid.ToString(CultureInfo.InvariantCulture) : "";
+        if(placementChannel!=ownChannel)
+        {
+            placementChannel=ownChannel;
+            subscriptionEpoch++; ResetSync(); MarkDirty();
+            if(ownChannel.Length==0) { ClearLocalMechanisms(); ClearVisuals(LocalOwner); }
         }
         if(sending.IsCompleted && !sendingObserved)
         {
@@ -116,18 +159,19 @@ internal sealed partial class HomeRuntime : IDisposable
             else if(!sending.Result) { forceSnapshot=true; requestPeers=true; MarkDirty(); }
             else if(inFlightGeneration==syncGeneration) { published=inFlight; publishedBatch=inFlightBatch; }
         }
-        if(enabled && home!=null && net.ChannelReady && !online) { online=true; subscriptionEpoch++; ResetSync(); requestPeers=true; MarkDirty(); ForceMechanismSnapshot(); }
-        originMarker.Update(enabled && home!=null,Origin);
+        if(enabled && channelReady && !online) { online=true; subscriptionEpoch++; ResetSync(); requestPeers=true; MarkDirty(); ForceMechanismSnapshot(); }
+        bool canPlace=ownChannel.Length>0;
+        originMarker.Update(canPlace,Origin);
         if(!enabled || home==null) return;
         createBudget=4;
-        if(online && snapshotResponsePending && DateTime.UtcNow>=snapshotResponseAt)
+        if(online && canPlace && snapshotResponsePending && DateTime.UtcNow>=snapshotResponseAt)
         {
             snapshotResponsePending=false; lastSnapshotResponse=DateTime.UtcNow;
             forceSnapshot=true; MarkDirty(); ForceMechanismSnapshot();
         }
-        TickMechanisms();
+        TickMechanisms(canPlace);
         long mechanismNow=UtcMs;
-        Reconcile(LocalOwner,AnimatedLocal(mechanismNow));
+        if(canPlace) Reconcile(LocalOwner,AnimatedLocal(mechanismNow));
         foreach(var peer in peers) Reconcile(peer.Key,AnimatedRemote(peer.Key,peer.Value.Items,mechanismNow));
         foreach(var remote in remoteMechanisms.Where(p=>!peers.ContainsKey(p.Key))) Reconcile(remote.Key,AnimatedRemote(remote.Key,Array.Empty<Placement>(),mechanismNow));
         foreach(var pair in visuals.ToArray())
@@ -163,14 +207,16 @@ internal sealed partial class HomeRuntime : IDisposable
         }
         if(online && sendingObserved && sending.IsCompleted && dirty && DateTime.UtcNow>=publishAt && DateTime.UtcNow>=quietUntil)
         {
-            var snapshot=Items;
-            var frames=forceSnapshot || publishedBatch.Length==0 ? LayoutCodec.Encode(snapshot) : LayoutCodec.EncodeDelta(published,snapshot,publishedBatch);
+            var snapshot=canPlace ? Items : Array.Empty<Placement>();
+            var frames=!canPlace ? Array.Empty<string>() : forceSnapshot || publishedBatch.Length==0
+                ? LayoutCodec.Encode(snapshot) : LayoutCodec.EncodeDelta(published,snapshot,publishedBatch);
             dirty=false; forceSnapshot=false;
             if(frames.Length==0 && !requestPeers) return;
+            bool requestOnly=frames.Length==0;
             inFlight=snapshot; inFlightBatch=frames.Length==0 ? publishedBatch : LayoutCodec.Decode(frames[0])!.Batch; inFlightGeneration=syncGeneration;
             if(requestPeers) frames=new[]{LayoutCodec.EncodeRequest()}.Concat(frames).ToArray();
             requestPeers=false; sendingObserved=false;
-            sending=Publish(frames,net.Client!,revision,room);
+            sending=Publish(frames,net.Client!,revision,room,requestOnly:requestOnly);
         }
     }
     private async Task<bool> PublishAfter(Task previous,string[] frames,ChatClient client,int rev,string channel,bool withdrawal=false,int withdrawalEpoch=-1)
@@ -178,6 +224,7 @@ internal sealed partial class HomeRuntime : IDisposable
         try
         {
             try { await previous.ConfigureAwait(false); } catch { /* Empty snapshot supersedes a failed transfer. */ }
+            if(frames.Length==0) return true;
             for(int attempt=0; ; attempt++)
             {
                 try
@@ -206,14 +253,15 @@ internal sealed partial class HomeRuntime : IDisposable
             }
         }
     }
-    private async Task<bool> Publish(string[] frames, ChatClient client,int rev,string channel,bool withdrawal=false,int withdrawalEpoch=-1)
+    private async Task<bool> Publish(string[] frames, ChatClient client,int rev,string channel,bool withdrawal=false,int withdrawalEpoch=-1,bool requestOnly=false)
     {
         int epoch=withdrawal?withdrawalEpoch:subscriptionEpoch;
         // Borrow the host connection; serialize with its room transitions.
         await net.ChannelGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            bool Current() => !(((disposed || !enabled) && !withdrawal) || !net.ChannelReady || rev!=net.ChannelRevision || net.Client!=client || channel!=net.DesiredChannel || epoch!=subscriptionEpoch);
+            bool Current() => !(((disposed || !enabled) && !withdrawal) || !net.ChannelReady || rev!=net.ChannelRevision || net.Client!=client || channel!=net.DesiredChannel || epoch!=subscriptionEpoch)
+                && (withdrawal || requestOnly || channel==placementChannel);
             if(!Current()) return false;
             // Explicit opt-in is channel scoped. Reassert before each batch so reconnects
             // and a previously closed subscription cannot silently drop the following data.
@@ -229,10 +277,10 @@ internal sealed partial class HomeRuntime : IDisposable
     }
     private void Receive(ChatMessage message)
     {
-        if(!enabled || home==null || !net.ChannelReady || message.Channel!=room || message.From==net.Nick) return;
+        if(!enabled || !online || !InHome || home!=IHomeSystem.sys || !net.ChannelReady || message.Channel!=room || message.Channel!=home!.channelId.ToString(CultureInfo.InvariantCulture) || message.From==net.Nick) return;
         if(ReceiveMechanisms(message.From,message.Text)) return;
         var frame=LayoutCodec.Decode(message.Text); if(frame==null) return;
-        if(frame.Kind=="request") { QueueSnapshotResponse(); return; }
+        if(frame.Kind=="request") { if(CanEdit) QueueSnapshotResponse(); return; }
         if(!peers.TryGetValue(message.From,out var peer))
         {
             if(peers.Count>=16)
@@ -296,13 +344,17 @@ internal sealed partial class HomeRuntime : IDisposable
     { foreach(var pair in visuals.Where(p=>p.Key.Owner==owner).ToArray()) Retire(pair.Key,pair.Value); }
     private void RemoveRemote()
     { foreach(var pair in visuals.Where(p=>p.Key.Owner!=LocalOwner).ToArray()) Retire(pair.Key,pair.Value); }
-    private void ClearVisuals()
+    private void ClearVisuals(string? owner=null)
     {
         var previous=home;
-        foreach(var pair in visuals.ToArray()) Retire(pair.Key,pair.Value);
-        var pending=visuals.Values.Where(v=>v.Handle==null).Select(v=>v.Id).ToArray();
-        visuals.Clear();
-        if(previous!=null && pending.Length>0) MelonCoroutines.Start(CleanupLate(previous,pending));
+        var pending=new List<long>();
+        foreach(var pair in visuals.Where(p=>owner==null || p.Key.Owner==owner).ToArray())
+        {
+            Retire(pair.Key,pair.Value);
+            if(pair.Value.Handle==null) pending.Add(pair.Value.Id);
+            visuals.Remove(pair.Key);
+        }
+        if(previous!=null && pending.Count>0) MelonCoroutines.Start(CleanupLate(previous,pending.ToArray()));
     }
     private static System.Collections.IEnumerator CleanupLate(HomeSystem previous,long[] ids)
     {
@@ -329,16 +381,22 @@ internal sealed partial class HomeRuntime : IDisposable
     internal void Command(string[] a)
     {
         string verb=a.Length>1 ? a[1] : "help";
-        if(verb=="help") { Say("lh ui on/off | lh on/off | add 配置ID [x y z yaw 或 x y z rx ry rz] | move 实例ID x y z yaw 或 x y z rx ry rz [scale] | scale 实例ID 倍率(0.01~100) | del 实例ID | clear yes | list | save | reload | sync。省略 add 坐标时放在原点。undo/redo 撤销/重做。mechanism start [ID]/end/reset/debug on或off/trigger ID。修改自动保存。日志查看结果。"); return; }
+        if(verb=="help") { Say("lh ui on/off | lh on/off | add 配置ID [x y z yaw 或 x y z rx ry rz] | move 实例ID x y z yaw 或 x y z rx ry rz [scale] | scale 实例ID 倍率(0.01~100) | del 实例ID | clear yes | list | save | reload | sync。省略 add 坐标时放在原点。undo/redo 撤销/重做。mechanism start [ID]/end/reset/debug on或off/trigger ID。"+OwnChannelRequired+"。修改自动保存。日志查看结果。"); return; }
         Tick();
         if(verb=="off")
         {
             if(enabled) Withdraw();
-            enabled=false; online=false; dirty=false; ClearMechanisms(); ClearVisuals(); peers.Clear(); Say("本地家园已关闭，已安排撤回远端布局"); return;
+            enabled=false; placementChannel=""; online=false; dirty=false; ClearMechanisms(); ClearVisuals(); peers.Clear(); Say("本地家园已关闭"); return;
         }
         if(home==null || string.IsNullOrEmpty(character)) throw new InvalidOperationException("请先进入家园场景");
-        if(verb=="on") { if(!enabled) { Load(); enabled=true; online=false; MarkDirty(); } Say("本地家园已开启，布局 "+local.Count+" 件"); return; }
+        if(verb=="on")
+        {
+            if(!enabled) { Load(); subscriptionEpoch++; enabled=true; online=false; MarkDirty(); }
+            Say(CanEdit ? "本地家园已开启，布局 "+local.Count+" 件" : "访客模式。"+OwnChannelRequired);
+            return;
+        }
         if(!enabled) throw new InvalidOperationException("请先 lh on");
+        if(verb is "add" or "move" or "scale" or "del" or "clear" or "save" or "reload") RequireOwnChannel();
         float F(int i)=>float.Parse(a[i],NumberStyles.Float,CultureInfo.InvariantCulture);
         int Id(int i)=>int.Parse(a[i],CultureInfo.InvariantCulture);
         switch(verb)
@@ -372,7 +430,7 @@ internal sealed partial class HomeRuntime : IDisposable
                 GuardMechanismEdit(); var before=Items; Load(); ClearVisuals();
                 if(!before.SequenceEqual(Items)) MarkDirty(editing:true);
                 forceSnapshot=true; requestPeers=true; MarkDirty(); break;
-            case "sync": forceSnapshot=true; requestPeers=true; ForceMechanismSnapshot(); MarkDirty(); Say(net.ChannelReady?"已安排同步（连续操作合并，发送至少间隔 3 秒）":"网络频道未就绪，本地编辑仍可用"); break;
+            case "sync": forceSnapshot=true; requestPeers=true; ForceMechanismSnapshot(); MarkDirty(); Say(online?"已安排同步（连续操作合并，发送至少间隔 3 秒）":"网络频道未就绪，连接后自动同步"); break;
             default: throw new ArgumentException("命令参数不正确，lh help 查看格式");
         }
     }
@@ -380,7 +438,8 @@ internal sealed partial class HomeRuntime : IDisposable
     {
         if(net.Client==null || revision!=net.ChannelRevision || room!=net.DesiredChannel) return;
         subscriptionEpoch++; ResetSync();
-        sending=PublishAfter(Task.WhenAll(sending,mechanismSending),LayoutCodec.Encode(Array.Empty<Placement>()),net.Client!,revision,room,withdrawal:true,withdrawalEpoch:subscriptionEpoch);
+        var frames=placementChannel==room ? LayoutCodec.Encode(Array.Empty<Placement>()) : Array.Empty<string>();
+        sending=PublishAfter(Task.WhenAll(sending,mechanismSending),frames,net.Client!,revision,room,withdrawal:true,withdrawalEpoch:subscriptionEpoch);
         sendingObserved=false;
     }
     public void Dispose()
@@ -391,4 +450,3 @@ internal sealed partial class HomeRuntime : IDisposable
         _=sending.ContinueWith(t=>MelonLogger.Warning("[LocalHome] "+t.Exception?.GetBaseException().Message),TaskContinuationOptions.OnlyOnFaulted);
     }
 }
-

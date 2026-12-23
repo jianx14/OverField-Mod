@@ -48,7 +48,7 @@ internal sealed partial class HomePanel : IDisposable
     private bool multiSelect;
     private string selectionIdentity="";
     private Button selectionMode=null!;
-    private Button toggle=null!, minimize=null!, previous=null!, next=null!, delete=null!, clear=null!;
+    private Button toggle=null!, sync=null!, minimize=null!, previous=null!, next=null!, delete=null!, clear=null!;
     private int page, selected;
     private string stamp="", confirm="";
     private float confirmUntil, refreshAt;
@@ -62,6 +62,12 @@ internal sealed partial class HomePanel : IDisposable
         if(root==null) return;
         root.SetActive(show);
         if(!show) { if(events!=null) events.SetActive(false); dragging=false; CancelMechanismTreeDrag(); CancelRotationPreview(); mechanismMarker.Hide(); trackMarker.Hide(); RestoreCursor(); return; }
+        if((patternOpen || mechanismOpen) && !runtime.CanEdit)
+        {
+            if(patternOpen) ClosePattern();
+            if(mechanismOpen) CloseMechanisms();
+            dragging=false;
+        }
         EnsureEvents();
         if(!cursorSaved) { oldVisible=Cursor.visible; oldLock=Cursor.lockState; cursorSaved=true; }
         // Once minimized, allow the game's camera controls to change cursor state.
@@ -106,8 +112,8 @@ internal sealed partial class HomePanel : IDisposable
         window.anchoredPosition=new Vector2(24,-64);
         title=Box(window,"DragTitle",0,0,340,42,new Color(.10f,.19f,.24f)).GetComponent<RectTransform>();
         Label(title,"本地家园  ·  拖动标题栏",12,0,320,42,19);
-        mainPattern=Button(window,"图形编辑",350,5,140,32,OpenPattern);
-        mainMechanisms=Button(window,"机关编辑",500,5,140,32,OpenMechanisms);
+        mainPattern=Button(window,"图形编辑",350,5,140,32,OpenPattern,true);
+        mainMechanisms=Button(window,"机关编辑",500,5,140,32,OpenMechanisms,true);
         mainUndo=Button(window,"撤销",650,5,138,32,()=>EditorAction(()=>runtime.Undo(),"已撤销",true));
         mainRedo=Button(window,"重做",796,5,120,32,()=>EditorAction(()=>runtime.Redo(),"已重做",true));
         minimize=Button(window,"最小化",936,5,98,32,()=>SetMinimized(!minimized));
@@ -115,7 +121,7 @@ internal sealed partial class HomePanel : IDisposable
         var b=body.transform;
         status=Label(b,"",14,0,492,32,16);
         toggle=Button(b,"开启家园",14,35,118,34,()=>Run(runtime.Enabled?"off":"on"));
-        Button(b,"立即同步",140,35,112,34,()=>Run("sync"),true);
+        sync=Button(b,"立即同步",140,35,112,34,()=>Run("sync"));
         Button(b,"保存",260,35,112,34,()=>Run("save"),true);
         Button(b,"重新加载",380,35,126,34,()=>Confirm("reload",()=>Run("reload")),true);
         Label(b,"快速放置 · 输入 ID 或从右侧配置表选用",14,78,492,24,17);
@@ -297,7 +303,9 @@ internal sealed partial class HomePanel : IDisposable
         page=Math.Clamp(page,0,Math.Max(0,(items.Length-1)/FurnitureRows));
         status.text=runtime.Status;
         toggle.GetComponentInChildren<Text>().text=runtime.Enabled?"关闭家园":"开启家园";
-        foreach(var button in editing) button.interactable=runtime.Enabled;
+        sync.interactable=runtime.Enabled;
+        bool canEdit=runtime.CanEdit;
+        foreach(var button in editing) button.interactable=canEdit;
         previous.interactable=page>0; next.interactable=(page+1)*FurnitureRows<items.Length;
         selectionMode.GetComponentInChildren<Text>().text=multiSelect?"多选模式":"单选模式";
         selection.text="已选 "+selectedIds.Count+" · 活动 "+(selected==0?"无":"#"+selected)+" · "+(page+1)+"/"+Math.Max(1,(items.Length+FurnitureRows-1)/FurnitureRows);
@@ -309,11 +317,11 @@ internal sealed partial class HomePanel : IDisposable
         }
         for(int i=0;i<FurnitureRows;i++)
         {
-            int index=page*FurnitureRows+i; bool exists=index<items.Length; rows[i].interactable=exists && runtime.Enabled;
+            int index=page*FurnitureRows+i; bool exists=index<items.Length; rows[i].interactable=exists && canEdit;
             rowTexts[i].text=exists?(selectedIds.Contains(items[index].Id)?"☑ ":"□ ")+"#"+items[index].Id+(items[index].Id==selected?" *":"")+" 配置 "+items[index].Item+" ("+F(items[index].X)+", "+F(items[index].Y)+", "+F(items[index].Z)+")":"—";
             rows[i].GetComponent<Image>().color=exists && selectedIds.Contains(items[index].Id)?new Color(.12f,.42f,.46f):new Color(.13f,.20f,.26f);
         }
-        delete.interactable=runtime.Enabled && selectedIds.Count>0;
+        delete.interactable=canEdit && selectedIds.Count>0;
         delete.GetComponentInChildren<Text>().text=confirm.StartsWith("delete:",StringComparison.Ordinal) && Time.unscaledTime<confirmUntil?"再次点击确认删除":"删除选中（"+selectedIds.Count+"）";
         clear.GetComponentInChildren<Text>().text=confirm=="clear" && Time.unscaledTime<confirmUntil?"再次点击确认清空":"清空布局";
         notice.text=Time.unscaledTime<editorMessageUntil?editorMessage:confirm!="" && Time.unscaledTime<confirmUntil?"再次点击同一按钮确认操作（4 秒内）":runtime.Notice;

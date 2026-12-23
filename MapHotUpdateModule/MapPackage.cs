@@ -6,13 +6,19 @@ namespace MapHotUpdateModule;
 
 internal sealed class MapManifest
 {
+    public const string GardenScene = "Home_Day_001_Modify";
     [JsonProperty("map_id")] public string MapId { get; set; } = "city_map";
     [JsonProperty("version")] public string Version { get; set; } = "0.0.0";
     [JsonProperty("package_file")] public string PackageFile { get; set; } = "";
     [JsonProperty("package_sha256")] public string PackageSha256 { get; set; } = "";
     [JsonProperty("map_prefab")] public string MapPrefab { get; set; } = "";
+    [JsonProperty("layout_file")] public string LayoutFile { get; set; } = "";
+    [JsonProperty("hide_nonhuman_npcs")] public bool? HideNonHumanNpcs { get; set; }
+    [JsonIgnore] public bool UsesLayout => !string.IsNullOrWhiteSpace(LayoutFile);
     [JsonProperty("player_spawn")] public string PlayerSpawn { get; set; } = "Anchors/PlayerSpawn";
-    [JsonProperty("target_scene")] public string TargetScene { get; set; } = "Home_Day_001_Modify";
+    [JsonProperty("spawn_on_load")] public bool SpawnOnLoad { get; set; }
+    [JsonProperty("compatibility_surfaces")] public bool CompatibilitySurfaces { get; set; }
+    [JsonProperty("target_scene")] public string TargetScene { get; set; } = GardenScene;
     [JsonProperty("human_npc_prefabs")] public List<string> HumanNpcPrefabs { get; set; } = new();
     [JsonProperty("npc_parent")] public string NpcParent { get; set; } = "-------------------------------------------NPC(Clone)";
     [JsonProperty("blocked_terrain_names")] public List<string> BlockedTerrainNames { get; set; } = new();
@@ -26,7 +32,12 @@ internal sealed class MapManifest
         if (value == null) throw new InvalidOperationException("地图清单为空: " + path);
         value.BlockedTerrainNames ??= new List<string>();
         value.HumanNpcPrefabs ??= new List<string>();
-        if (string.IsNullOrWhiteSpace(value.TargetScene)) throw new InvalidOperationException("target_scene 不能为空");
+        if (!string.Equals(value.TargetScene, GardenScene, StringComparison.Ordinal))
+            throw new InvalidOperationException("target_scene 仅允许花园场景 " + GardenScene);
+        if (value.SpawnOnLoad && string.IsNullOrWhiteSpace(value.PlayerSpawn))
+            throw new InvalidOperationException("spawn_on_load 需要有效的 player_spawn 锚点");
+        if (value.UsesLayout && (!string.IsNullOrWhiteSpace(value.PackageFile) || !string.IsNullOrWhiteSpace(value.MapPrefab)))
+            throw new InvalidOperationException("layout_file 不能与 package_file 或 map_prefab 同时配置");
         value.AnchorByNpcId ??= new Dictionary<string, string>(StringComparer.Ordinal);
         value.AnchorByPrefab ??= new Dictionary<string, string>(StringComparer.Ordinal);
         if (string.IsNullOrWhiteSpace(value.NpcParent)) value.NpcParent = "-------------------------------------------NPC(Clone)";

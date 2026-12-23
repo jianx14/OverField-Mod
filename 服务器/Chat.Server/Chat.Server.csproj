@@ -9,11 +9,12 @@
     <RootNamespace>Chat.Server</RootNamespace>
     <AssemblyName>Chat.Server</AssemblyName>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <Version>1.4.3</Version>
-    <InformationalVersion>1.4.3-arcade-avatars</InformationalVersion>
+    <Version>1.4.7</Version>
+    <InformationalVersion>1.4.7-action-state</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\shared\ServerTraffic\TrafficLog.cs" Link="TrafficLog.cs" />
     <!-- Chat.Protocol 是共享源码目录：直接编进本程序集，服务器与客户端保持一致且不需要额外 DLL -->
     <Compile Include="..\Chat.Protocol\**\*.cs"
              Exclude="..\Chat.Protocol\bin\**;..\Chat.Protocol\obj\**"

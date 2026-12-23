@@ -10,11 +10,12 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 
 BASE = Path(__file__).resolve().parent
-DLL = BASE / 'bin/Release/net6.0/win-x64/TcpFileServer.dll'
+DLL = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else BASE / 'bin/Release/net6.0/win-x64/TcpFileServer.dll'
 passed = []
 
 

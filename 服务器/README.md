@@ -56,6 +56,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\DrawGuessModule\Start-
 
 ## 快速开始
 
+### 流量日志
+
+Chat.Server 启动后默认每 60 秒检查一次流量；本周期有接收或发送字节时，才在后台追加流量汇总（流量统计不显示在控制台）（`kind=interval`），空闲周期不写日志。跳过空闲周期不影响下一周期速率的计算。启动时写入 `kind=start`，正常关闭并等待所有连接的读写任务退出后写入 `kind=stop`。日志按 UTC 日期存为 `logs/traffic-Chat.Server-端口-yyyyMMdd.jsonl`，默认目录相对于服务器程序所在目录。设置环境变量 `SERVER_TRAFFIC_LOG_DIR` 可覆盖日志目录；`TRAFFIC_LOG_INTERVAL_SECONDS` 可设为 1–86400 秒，默认 60 秒，无需新增命令行参数。
+
+每条 JSONL 记录包含时间、进程 ID、服务与端口、周期及累计收发字节数和速率，连接归类为 `clients`。计数来自实际 socket Stream 的读写，包含 UTF-8 编码、换行、空行、无效消息和心跳；广播按每个客户端实际成功写入的字节分别累计，不按消息正文估算。不包含 TCP/IP 协议开销，失败 write 中无法确认完成的部分不计入。日志写入失败不会中断服务，默认不记录聊天正文。强制终止进程无法保证退出汇总，正常退出请用 Ctrl+C。
+
+真实 socket 精确计数回归可从仓库根目录执行 `python 服务器/tools/verify_chat_traffic.py`；默认读取隔离构建 `artifacts/chat-traffic/Chat.Server.dll`。测试使用独立临时宿主触发取消并检查周期及退出汇总，不会停止其他服务或替换部署文件。
+
 ```powershell
 # 终端 A：启动服务器（默认监听 0.0.0.0:9000）
 dotnet run --project Chat.Server

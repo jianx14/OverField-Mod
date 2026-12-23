@@ -11,6 +11,7 @@
 - `服务器/`：频道聊天服务器、客户端库、共享协议及测试程序。
 - [BilibiliScreenModule](BilibiliScreenModule/README.md)：可热更新的世界内 B站共看屏幕；各客户端直连视频，频道服务器只同步控制与进度。
 - [EmojiModule](EmojiModule/README.md)：嵌入游戏原生聊天表情列表的自定义表情模块，从热更新服务器获取并缓存资源，频道只同步表情标识。
+- [ActionHotUpdateModule](ActionHotUpdateModule/README.md)：本地角色动作模块，内置挥手动捕，可从热更新服务器加载新增动作。
 - [TcpFileServer](TcpFileServer/README.md)：模块文件与表情资源热更新服务器，提供资源清单和按内容哈希下载接口。
 - `VersionManifestGenerator/`、`build/`：热更新清单生成器与共享构建配置。
 - `tools/`：验证程序、录制脚本及资源导出工具源码。

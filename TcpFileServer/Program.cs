@@ -10,6 +10,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
+using ServerTraffic;
 
 namespace TcpFileServer
 {
@@ -18,17 +19,22 @@ namespace TcpFileServer
         private static string _root = "";
         private static string _rootPrefix = "";
         private static TimeSpan _timeout;
+        private static MirrorSync _mirror = null!;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+        private static readonly System.Text.Json.JsonSerializerOptions RequestLogJson = new()
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
 
         // TcpFileServer.exe [port=10086] [root=./Mods] [maxConnections=64] [timeoutSeconds=30]
         // Ctrl+C or a line containing "stop" on standard input stops the server.
         private static async Task<int> Main(string[] args)
         {
-            if (args.Length > 4 || !TryNumber(args, 0, 10086, 1, 65535, out int port) ||
+            if (args.Length > 5 || !TryNumber(args, 0, 10086, 1, 65535, out int port) ||
                 !TryNumber(args, 2, 64, 1, 4096, out int maxConnections) ||
                 !TryNumber(args, 3, 30, 1, 3600, out int timeoutSeconds))
             {
-                Console.Error.WriteLine("Usage: TcpFileServer [port=10086] [root=./Mods] [maxConnections=64] [timeoutSeconds=30]");
+                Console.Error.WriteLine("Usage: TcpFileServer [port=10086] [root=./Mods] [maxConnections=64] [timeoutSeconds=30] [mirrorConfig=程序目录/TcpFileServer.sync.json]");
                 return 1;
             }
             // The final opened-handle check below is a Windows security boundary.
@@ -53,6 +59,35 @@ namespace TcpFileServer
             }
 
             using var stopping = new CancellationTokenSource();
+            MirrorService mirrorService;
+            string configPath;
+            string logDirectory;
+            try
+            {
+                configPath = Path.GetFullPath(args.Length > 4 ? args[4] : Path.Combine(AppContext.BaseDirectory, "TcpFileServer.sync.json"));
+                _mirror = new MirrorSync(_root, ValidatePath, RejectReparsePoints, GetOpenedPath);
+                mirrorService = new MirrorService(_mirror, configPath, _root, port);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[同步] 配置无效: " + ex.Message);
+                return 1;
+            }
+            using var mirrorLifetime = mirrorService;
+            TrafficLog traffic;
+            try
+            {
+                logDirectory = GetTrafficLogDirectory(configPath);
+                traffic = new TrafficLog("TcpFileServer", port, logDirectory);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[TCP] 流量日志配置无效: " + ex.Message);
+                return 1;
+            }
+            using var trafficLifetime = traffic;
+            _mirror.AttachTraffic(traffic);
+            Task mirrorTask = Task.CompletedTask;
             var listener = new TcpListener(IPAddress.Any, port);
             var clients = new HashSet<Task>();
             ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; stopping.Cancel(); };
@@ -61,7 +96,9 @@ namespace TcpFileServer
             {
                 listener.Start(maxConnections);
                 Console.WriteLine($"[TCP] 监听 0.0.0.0:{port}; 根目录 {_root}; 最大连接 {maxConnections}; 超时 {timeoutSeconds}s");
-                _ = Task.Run(() => WatchInputAsync(stopping));
+                mirrorService.PrintStatus();
+                mirrorTask = Task.Run(() => mirrorService.RunAsync(stopping.Token));
+                _ = Task.Run(() => WatchInputAsync(stopping, mirrorService));
                 while (!stopping.IsCancellationRequested)
                 {
                     var client = await listener.AcceptTcpClientAsync(stopping.Token);
@@ -71,7 +108,7 @@ namespace TcpFileServer
                         client.Dispose(); // Do not queue unbounded work for slow/idle peers.
                         continue;
                     }
-                    clients.Add(HandleAsync(client, stopping.Token));
+                    clients.Add(HandleAsync(client, traffic, stopping.Token));
                 }
             }
             catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
@@ -85,6 +122,7 @@ namespace TcpFileServer
                 listener.Stop();
                 stopping.Cancel();
                 await Task.WhenAll(clients);
+                await mirrorTask;
                 Console.CancelKeyPress -= cancel;
                 // An interactive Console.ReadLine cannot be cancelled; never wait on it at shutdown.
                 Console.WriteLine("[TCP] 已停止，所有连接已关闭");
@@ -98,29 +136,52 @@ namespace TcpFileServer
             return index >= args.Length || (int.TryParse(args[index], out value) && value >= min && value <= max);
         }
 
-        private static async Task WatchInputAsync(CancellationTokenSource stopping)
+        private static string GetTrafficLogDirectory(string configPath)
+        {
+            string? configured = Environment.GetEnvironmentVariable("SERVER_TRAFFIC_LOG_DIR");
+            string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(configured ?? Path.Combine(AppContext.BaseDirectory, "logs")));
+            bool IsInRoot(string value) => value.Equals(_root, StringComparison.OrdinalIgnoreCase) ||
+                value.StartsWith(_rootPrefix, StringComparison.OrdinalIgnoreCase);
+            if (configured == null && IsInRoot(path))
+                path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(configPath)!, "logs")));
+            if (IsInRoot(path))
+                throw new ArgumentException("流量日志目录必须位于服务根目录之外，避免日志被同步或公开下载；请设置 SERVER_TRAFFIC_LOG_DIR");
+            // Validate existing ancestors; TrafficLog creates the directory and handles disk failures.
+            string? existing = path;
+            while (existing != null && !Directory.Exists(existing) && !File.Exists(existing))
+                existing = Path.GetDirectoryName(existing);
+            if (existing != null) RejectReparsePoints(existing);
+            return path;
+        }
+
+        private static async Task WatchInputAsync(CancellationTokenSource stopping, MirrorService mirrorService)
         {
             try
             {
                 while (await Console.In.ReadLineAsync() is string line)
+                {
                     if (line.Trim().Equals("stop", StringComparison.OrdinalIgnoreCase))
                     {
                         stopping.Cancel();
                         return;
                     }
+                    try { mirrorService.Command(line); }
+                    catch (Exception ex) { Console.WriteLine("[同步] 设置失败: " + ex.Message); }
+                }
             }
             catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException) { }
         }
 
-        private static async Task HandleAsync(TcpClient client, CancellationToken shutdown)
+        private static async Task HandleAsync(TcpClient client, TrafficLog traffic, CancellationToken shutdown)
         {
             using (client)
             using (shutdown.Register(client.Dispose))
             {
+                Stream? stream = null;
                 bool responseStarted = false;
                 try
                 {
-                    var stream = client.GetStream();
+                    stream = traffic.Wrap(client.GetStream(), "clients");
                     string name;
                     // One deadline for the entire request, including fragmented/slow headers.
                     using (var deadline = Deadline(shutdown))
@@ -132,6 +193,19 @@ namespace TcpFileServer
                         byte[] bytes = new byte[count];
                         await ReadExactAsync(stream, bytes, deadline.Token);
                         name = Utf8.GetString(bytes);
+                    }
+                    // Quote untrusted names so newlines and terminal controls cannot forge log lines.
+                    Console.WriteLine($"[TCP] 请求 {client.Client.RemoteEndPoint}: {System.Text.Json.JsonSerializer.Serialize(name, RequestLogJson)}");
+                    if (name.StartsWith("@mirror", StringComparison.Ordinal))
+                    {
+                        if (name != "@mirror/manifest.json") throw new ArgumentException("非法同步请求");
+                        using var scanDeadline = Deadline(shutdown);
+                        byte[] payload = await _mirror.GetManifestAsync(scanDeadline.Token);
+                        responseStarted = true;
+                        await WriteFrameAsync(stream, 0, payload.Length, null, shutdown);
+                        using var deadline = Deadline(shutdown);
+                        await stream.WriteAsync(payload.AsMemory(), deadline.Token);
+                        return;
                     }
                     if (name.StartsWith("@resources", StringComparison.Ordinal))
                     {
@@ -145,7 +219,7 @@ namespace TcpFileServer
                     }
                     string full = ValidatePath(name);
                     await using var file = new FileStream(full, FileMode.Open, FileAccess.Read,
-                        FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                        FileShare.Read | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
                     // Validate the actual opened object as well as the lexical path: a junction
                     // swapped between the path check and open must never disclose an outside file.
                     string actual = GetOpenedPath(file.SafeFileHandle);
@@ -170,19 +244,20 @@ namespace TcpFileServer
                 }
                 catch (Exception ex)
                 {
-                    if (!shutdown.IsCancellationRequested && !responseStarted &&
+                    if (stream != null && !shutdown.IsCancellationRequested && !responseStarted &&
                         ex is not OperationCanceledException && ex is not EndOfStreamException)
                     {
                         try
                         {
                             bool missing = ex is FileNotFoundException || ex is DirectoryNotFoundException;
-                            await WriteFrameAsync(client.GetStream(), missing ? (byte)1 : (byte)2, 0,
+                            await WriteFrameAsync(stream, missing ? (byte)1 : (byte)2, 0,
                                 missing ? null : "请求无效或文件不可读取", shutdown);
                         }
                         catch (Exception) { /* Peer may have gone away; close the connection. */ }
                     }
                     if (!shutdown.IsCancellationRequested) Console.WriteLine($"[TCP] 请求结束: {ex.Message}");
                 }
+                finally { stream?.Dispose(); }
             }
         }
 
@@ -235,7 +310,7 @@ namespace TcpFileServer
 
         // Unchanged wire format: request = int32 BE UTF8 byte count + name;
         // response = status byte (0 success, 1 missing, 2 error) + int32 BE length + payload.
-        private static async Task ReadExactAsync(NetworkStream stream, byte[] buffer, CancellationToken token)
+        private static async Task ReadExactAsync(Stream stream, byte[] buffer, CancellationToken token)
         {
             int offset = 0;
             while (offset < buffer.Length)
@@ -246,7 +321,7 @@ namespace TcpFileServer
             }
         }
 
-        private static async Task WriteFrameAsync(NetworkStream stream, byte status, int length, string? message, CancellationToken shutdown)
+        private static async Task WriteFrameAsync(Stream stream, byte status, int length, string? message, CancellationToken shutdown)
         {
             byte[]? payload = message == null ? null : Encoding.UTF8.GetBytes(message);
             byte[] header = new byte[5];

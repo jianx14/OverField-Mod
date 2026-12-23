@@ -214,11 +214,12 @@ internal sealed partial class HomePanel
     };
     private void RefreshPattern()
     {
-        mainUndo.interactable=runtime.Enabled && runtime.CanUndo;
-        mainRedo.interactable=runtime.Enabled && runtime.CanRedo;
+        bool canEdit=runtime.CanEdit;
+        mainUndo.interactable=canEdit && runtime.CanUndo;
+        mainRedo.interactable=canEdit && runtime.CanRedo;
         if(patternWindow==null) return;
-        patternUndo.interactable=runtime.Enabled && runtime.CanUndo;
-        patternRedo.interactable=runtime.Enabled && runtime.CanRedo;
+        patternUndo.interactable=canEdit && runtime.CanUndo;
+        patternRedo.interactable=canEdit && runtime.CanRedo;
         string[] scopes={"recent","selected","all"};
         for(int i=0;i<shapeButtons.Count;i++)
         {
